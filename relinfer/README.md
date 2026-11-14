@@ -29,6 +29,10 @@ python3 relinfer/dev/score.py --mirror hard   # 사본 표가 섞여도 같은 �
 `precision 87.8% · recall 85.3%`(1.4.0 의 확인 못 한 후보 `unver 9[4]`), `--mirror hard` 에서도 같다. 바꾼 뒤 수가
 내려가면 그 변경은 되돌린다.
 
+Studio 데스크톱의 복사본(`resources/relinfer`)에는 `__init__.py` · `relinfer.py` · `fabric.py` · `suggest.py` ·
+`test_relinfer.py` · 이 README 만 있다(측정은 패브릭으로만 하므로 `sql.py` · `test_sql.py` · `dev/` 는 없다).
+그쪽에서는 `python3 -m unittest` 가 91개, 점수는 데스크톱의 `test/relinfer-score.py` 가 같은 수를 낸다.
+
 ## 바꾸는 법
 
 1. 이 저장소에서 고치고(코어를 바꾸면 `__version__` 을 올린다) 위 시험을 돌린다.
