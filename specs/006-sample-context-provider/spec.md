@@ -6,6 +6,9 @@
 
 **Status**: Backfilled (reverse-engineered)
 
+> **2026-11-15**: FK 추론 부분(원천 DB 의 `public.infer_fk_candidates` 함수와 FR-009 의 신뢰도 식)은
+> [015-relationship-inference](../015-relationship-inference/spec.md) 의 relinfer 로 대체되었다. 함수와 설치 SQL 은 지웠다.
+
 **Input**: Existing-code reverse engineering: robo-data-catalog 가 (1) analyzer 가 분석 세션당 1회 호출하는 `sample-context` 엔드포인트로 실제 테이블 샘플 행·컬럼 메타를 제공하고, (2) 메타데이터 보강 시 값 overlap·컬럼명 유사도·distinct 충분도를 통합한 confidence 기반 foreign-key 후보를 추론·영속화하며 테이블 설명을 생성한다.
 
 ## User Scenarios & Testing *(mandatory)*

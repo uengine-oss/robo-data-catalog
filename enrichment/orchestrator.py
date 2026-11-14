@@ -10,11 +10,12 @@ import aiohttp
 
 from enrichment.description import TableDescriptionEnricher
 from enrichment.events import ndjson as _ndjson
-from enrichment.foreign_keys import ForeignKeyInference
+from enrichment.relationships import foreign_key_events
 from integrations.data_fabric import DataFabricQueryGateway
 from integrations.llm import create_metadata_llm_client
 from graph import schema_queries as schema_metadata_queries
 from graph.database import CatalogGraphDatabase
+from shared.config.settings import CATALOG_SETTINGS
 
 
 logger = logging.getLogger(__name__)
@@ -103,18 +104,27 @@ async def _description_events(
 async def _foreign_key_events(
     *,
     client: CatalogGraphDatabase,
-    session: aiohttp.ClientSession,
-    gateway: DataFabricQueryGateway,
+    datasource_name: str,
     progress: _EnrichmentProgress,
 ) -> AsyncIterator[bytes]:
-    inference = ForeignKeyInference(neo4j_client=client, db_client=gateway)
-    for schema in sorted(progress.schemas):
-        async for event in inference.infer_and_persist(session, schema):
+    """FK phase: relinfer over the datasource's Catalog tables, measured through Data Fabric SQL."""
+    try:
+        async for event in foreign_key_events(datasource_name=datasource_name, client=client):
             if event.get("event") == "fk_persisted":
-                progress.fk_persisted += int(event.get("fk_to_column", 0))
-            elif event.get("event") == "fk_error":
-                progress.error_count += 1
+                progress.fk_persisted += int(event.get("fk", 0))
             yield _ndjson(event)
+    except Exception as exc:
+        progress.error_count += 1
+        error_type = type(exc).__name__
+        logger.warning("[ENRICH] foreign key inference failed | error_type=%s", error_type)
+        yield _ndjson(
+            {
+                "event": "fk_error",
+                "phase": "foreign_keys",
+                "error_type": error_type,
+                "message": "Foreign key inference failed",
+            }
+        )
 
 
 async def enrichment_events(*, datasource_name: str, api_key: str, fabric_url: str):
@@ -166,10 +176,10 @@ async def enrichment_events(*, datasource_name: str, api_key: str, fabric_url: s
             ):
                 yield event
 
+        if CATALOG_SETTINGS.metadata_enrichment.fk_inference_enabled:
             async for event in _foreign_key_events(
                 client=client,
-                session=session,
-                gateway=gateway,
+                datasource_name=datasource_name,
                 progress=progress,
             ):
                 yield event

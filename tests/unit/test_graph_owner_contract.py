@@ -4,7 +4,7 @@ import unittest
 from fastapi import HTTPException
 
 from enrichment import description as table_description_enrichment
-from enrichment import foreign_keys as foreign_key_inference
+from enrichment import relationships as foreign_key_inference
 from graph import queries as analysis_graph_queries
 from graph import schema_commands as schema_metadata_commands
 from graph import schema_queries as schema_metadata_queries

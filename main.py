@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from api.enrichment import router as enrichment_router
 from api.graph import router as graph_router
 from api.lineage import router as lineage_router
+from api.relationships import router as relationships_router
 from api.schema import router as schema_router
 from api.schema_edit import router as schema_edit_router
 from api.search import router as search_router
@@ -32,7 +33,7 @@ logger = get_catalog_logger(__name__)
 
 app = FastAPI(
     title="ROBO Data Catalog",
-    description="스키마 조회·설명 보완·FK·계보·샘플 문맥 서비스",
+    description="스키마 조회·설명 보완·FK(관계 추론)·계보·샘플 문맥 서비스",
     version=CATALOG_SETTINGS.version,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -56,6 +57,7 @@ for router in (
     search_router,
     table_samples_router,
     enrichment_router,
+    relationships_router,
 ):
     app.include_router(router)
 

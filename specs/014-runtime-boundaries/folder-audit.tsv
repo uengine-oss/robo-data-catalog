@@ -10,5 +10,5 @@ search	semantic schema search	keep
 shared	cross-domain infrastructure	keep
 shared/config	cross-domain process configuration	keep
 shared/observability	cross-domain logging	keep
-scripts	operator SQL assets	keep
+relinfer	relationship (foreign key) inference core and adapters, vendored by Ontological Studio desktop	keep
 tests	runtime-owner verification	keep

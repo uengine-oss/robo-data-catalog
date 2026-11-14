@@ -1,6 +1,7 @@
 """Public HTTP request and response contracts grouped by Catalog domain."""
 from contracts.enrichment import MetadataEnrichmentRequest
 from contracts.lineage import LineageAnalyzeRequest
+from contracts.relationships import RelationshipInferenceRequest
 from contracts.schema import SchemaColumnInfo, SchemaRelationshipInfo, SchemaTableInfo
 from contracts.schema_edit import (
     AddRelationshipRequest,
@@ -15,7 +16,7 @@ from contracts.object_resolution import ObjectResolutionRequest, ObjectResolutio
 __all__ = [
     "AddRelationshipRequest", "ColumnDescriptionUpdateRequest",
     "LineageAnalyzeRequest", "MetadataEnrichmentRequest", "ObjectResolutionRequest",
-    "ObjectResolutionResponse", "SampleContextRequest", "TableDiscoveryPageResponse",
+    "ObjectResolutionResponse", "RelationshipInferenceRequest", "SampleContextRequest", "TableDiscoveryPageResponse",
     "SchemaColumnInfo", "SchemaRelationshipInfo", "SchemaTableInfo",
     "SemanticSearchRequest", "TableDescriptionUpdateRequest",
 ]

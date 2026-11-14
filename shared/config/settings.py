@@ -87,13 +87,35 @@ class CatalogStorageSettings:
 @dataclass(frozen=True)
 class MetadataEnrichmentSettings:
     data_fabric_url: str = field(default_factory=lambda: os.getenv("DATA_FABRIC_URL", ""))
+    # enrich-metadata 의 FK 단계(relinfer). 끄면 설명만 보완한다.
     fk_inference_enabled: bool = field(default_factory=lambda: _strict_bool("FK_INFERENCE_ENABLED", True))
-    fk_sample_size: int = field(default_factory=lambda: _bounded_int("FK_SAMPLE_SIZE", 25, 1, 10_000))
-    fk_similarity_threshold: float = field(default_factory=lambda: _bounded_float("FK_SIMILARITY_THRESHOLD", 0.8, 0.0, 1.0))
-    fk_match_ratio_threshold: float = field(default_factory=lambda: _bounded_float("FK_MATCH_RATIO_THRESHOLD", 0.8, 0.0, 1.0))
     fk_concurrency: int = field(default_factory=lambda: _bounded_int("FK_CONCURRENCY", 5, 1, 100))
     timeout_connect: int = field(default_factory=lambda: _bounded_int("METADATA_TIMEOUT_CONNECT", 5, 1, 300))
     timeout_request: int = field(default_factory=lambda: _bounded_int("METADATA_TIMEOUT_REQUEST", 30, 1, 3600))
+
+
+@dataclass(frozen=True)
+class RelationshipInferenceSettings:
+    """relinfer(관계·FK 추론) 측정 설정.
+
+    측정 경로는 둘이다. Ontological 패브릭(Bolt 위 SHOW COLUMN STATS / SHOW VALUE OVERLAP)이 설정되어
+    있으면 그쪽이 기본이고, 없으면 robo-data-fabric(DATA_FABRIC_URL)의 SQL 로 잰다.
+    """
+    fabric_uri: str = field(default_factory=lambda: os.getenv("ONTOLOGICAL_FABRIC_URI", ""))
+    fabric_user: str = field(default_factory=lambda: os.getenv("ONTOLOGICAL_FABRIC_USER", "neo4j"))
+    fabric_password: str = field(default_factory=lambda: os.getenv("ONTOLOGICAL_FABRIC_PASSWORD", ""))
+    fabric_graph: str = field(default_factory=lambda: os.getenv("ONTOLOGICAL_FABRIC_GRAPH", "ontology"))
+    workers: int = field(default_factory=lambda: _bounded_int("RELINFER_WORKERS", 4, 1, 32))
+    sample_rows: int = field(default_factory=lambda: _bounded_int("RELINFER_SAMPLE_ROWS", 1000, 1, 10_000))
+    overlap_sample: int = field(default_factory=lambda: _bounded_int("RELINFER_OVERLAP_SAMPLE", 200, 1, 1000))
+    sql_dialect: str = field(default_factory=lambda: os.getenv("RELINFER_SQL_DIALECT", "postgres").strip().lower())
+    # robo-data-fabric 의 /api/query 는 한 번에 1,000행까지 돌려준다: SQL 경로의 자식 값 표본 행 수
+    sql_child_rows: int = field(default_factory=lambda: _bounded_int("RELINFER_SQL_CHILD_ROWS", 1000, 1, 1000))
+    llm_timeout: int = field(default_factory=lambda: _bounded_int("RELINFER_LLM_TIMEOUT", 120, 1, 3600))
+
+    @property
+    def fabric_configured(self) -> bool:
+        return bool(self.fabric_uri)
 
 
 @dataclass(frozen=True)
@@ -116,6 +138,7 @@ class CatalogSettings:
     llm: CatalogLlmSettings = field(default_factory=CatalogLlmSettings)
     storage: CatalogStorageSettings = field(default_factory=CatalogStorageSettings)
     metadata_enrichment: MetadataEnrichmentSettings = field(default_factory=MetadataEnrichmentSettings)
+    relationship_inference: RelationshipInferenceSettings = field(default_factory=RelationshipInferenceSettings)
     discovery: CatalogDiscoverySettings = field(default_factory=CatalogDiscoverySettings)
 
     version: str = "2.0.0"

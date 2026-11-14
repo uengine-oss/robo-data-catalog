@@ -14,6 +14,8 @@ __pycache__/
 !.env.example
 specs/
 tests/
+relinfer/dev/
+relinfer/test_*.py
 *.log
 *.tmp
 .idea/

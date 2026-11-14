@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 @router.post("/schema/enrich-metadata")
 async def enrich_metadata(request: Request, body: MetadataEnrichmentRequest):
-    """메타데이터 보강 (스트리밍) — description 생성 + FK 추론.
+    """메타데이터 보강 (스트리밍) — description 생성 + FK 추론(relinfer, POST /schema/infer-relationships 와 같은 판단).
 
     응답: NDJSON (application/x-ndjson). 한 줄 = 한 이벤트 dict.
     이벤트 종류:
@@ -27,9 +27,9 @@ async def enrich_metadata(request: Request, body: MetadataEnrichmentRequest):
       - {event: table_done, i, total, table, description_persisted: bool}
       - {event: error, phase: description, table, error_type}
       - {event: phase_done, phase: description, enriched: N}
-      - {event: fk_query_start, schema, threshold, min_src_distinct}
-      - {event: fk_query_done, candidate_count}
-      - {event: fk_persisted, fk_to_column, fk_to_table}
+      - {event: fk_start, datasource, source: sql, relinfer}          (FK_INFERENCE_ENABLED)
+      - {event: fk_persisted, fk, removed, accepted, unverified, rejected, checks, queries, timing, notes}
+      - {event: fk_error, phase: foreign_keys, error_type}
       - {event: complete, description_enriched, fk_persisted}
       - {event: error, message} / {event: skip, reason}
     """

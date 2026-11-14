@@ -28,6 +28,7 @@ and the sample-context the analyzer reads back during a run.
 | 004 | [Data Lineage & ETL Analysis](004-data-lineage-etl/spec.md) | lineage graph + ETL-SQL lineage extraction (⚠ analyzer contract mismatch) |
 | 005 | [DW Star-Schema Registration](005-dw-star-schema/spec.md) | register/delete cube (fact + dimensions) |
 | 006 | [Sample Context & FK Inference Provider](006-sample-context-provider/spec.md) | `POST /robo/tables/sample-context` — the contract analyzer step5 reads |
+| 015 | [Relationship Inference (relinfer)](015-relationship-inference/spec.md) | `POST /robo/schema/infer-relationships` — FK inference over the Ontological fabric or SQL; Studio desktop vendors `relinfer/` |
 
 ## Cross-service contracts
 

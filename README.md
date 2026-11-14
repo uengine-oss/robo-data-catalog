@@ -56,7 +56,8 @@ Catalog가 직접 사용하는 관계는 다음과 같습니다.
 - `PUT /robo/schema/tables/{table_name}/description`
 - `PUT /robo/schema/tables/{table_name}/columns/{column_name}/description`
 - `POST /robo/schema/semantic-search` — 설명 기반 요청 시점 검색
-- `POST /robo/schema/enrich-metadata` — 샘플 데이터 기반 설명 보완
+- `POST /robo/schema/enrich-metadata` — 샘플 데이터 기반 설명 보완 + FK 추론(relinfer, `FK_INFERENCE_ENABLED`)
+- `POST /robo/schema/infer-relationships` — 관계(FK) 추론. 아래 「관계 추론」
 
 ### 샘플과 Analyzer 연동
 
@@ -68,6 +69,25 @@ Catalog가 직접 사용하는 관계는 다음과 같습니다.
 
 - `GET /robo/lineage/` — READS·WRITES 기반 화면용 계보
 - `POST /robo/lineage/analyze/` — SQL에서 READS·WRITES·DATA_FLOWS_TO 추출
+
+## 관계 추론
+
+`relinfer/` 가 관계(외래 키) 추론의 유일한 집이다 — 판단 코어 하나(`relinfer/relinfer.py`)와 측정 어댑터 둘.
+Ontological Studio 데스크톱은 이 폴더를 고정한 커밋에서 복사해 쓴다(`relinfer/README.md`).
+
+```http
+POST /robo/schema/infer-relationships
+{"source": "sql", "datasources": ["erp"], "schema": "public", "options": {"max_checks": 600}, "persist": true}
+```
+
+- `source: "fabric"` — Ontological 패브릭(`ONTOLOGICAL_FABRIC_URI` 의 Bolt)에서 `SHOW COLUMN STATS` ·
+  `SHOW VALUE OVERLAP` 로 잰다. 데이터소스가 달라도 된다. 설정되어 있으면 기본.
+- `source: "sql"` — Analyzer 가 만든 TABLE/COLUMN 을 robo-data-fabric(`DATA_FABRIC_URL`) SQL 로 잰다.
+  `persist: true` 면 채택한 관계를 Catalog 소유 `FK`(`description: 'inferred'`)로 저장한다. DDL·사용자 FK 는 그대로.
+- 응답: `relationships`(근거·신뢰도), `unverified`, `rejected`(사유 코드), `junctions`, `tables`, `already`,
+  `checks`, `notes`, `options`, `queries`, `timing`. 잘못된 옵션 400, 측정 경로 없음 503.
+
+시험: `cd relinfer && python3 -m unittest`, 정확도: `python3 relinfer/dev/score.py`(맞은 87.8% · 찾은 85.3%).
 
 ## 실행
 
@@ -83,7 +103,7 @@ Neo4j에 연결하지 않는 전체 테스트:
 
 ```powershell
 uv run --python .venv\Scripts\python.exe --with pytest --with pytest-asyncio python -m pytest -q
-.venv\Scripts\python.exe -m compileall -q api contracts enrichment graph lineage samples search shared
+.venv\Scripts\python.exe -m compileall -q api contracts enrichment graph lineage relinfer samples search shared
 ```
 
 실제 Neo4j 검증은 명시적으로 만든 격리 데이터베이스에서만 수행해야 합니다. 공용 또는 사용 중인 데이터베이스를 테스트 대상으로 사용하지 않습니다.
@@ -105,13 +125,13 @@ robo-data-catalog/
 │   └── errors.py                   # 외부 서비스 오류의 HTTP 변환
 ├── contracts/                      # API 입력·출력 모델
 ├── graph/                          # Neo4j 조회·수정과 소유권 경계
-├── enrichment/                     # 설명 생성과 FK 추론
+├── enrichment/                     # 설명 생성과 FK 추론(relinfer 호출·저장)
+├── relinfer/                       # 관계 추론 코어·어댑터·시험·개발 픽스처 (Studio 데스크톱이 복사해 씀)
 ├── lineage/                        # SQL 계보 추출과 조회
 ├── samples/                        # 테이블 발견·이름 연결·샘플 구성
 ├── search/                         # 요청 시점 의미 검색
 ├── integrations/                   # Data Fabric·LLM·임베딩 연결
 ├── shared/                         # 설정과 로그
-├── scripts/                        # 외부 DB에 설치할 선택 SQL
 ├── tests/                          # 단위·계약 테스트
 └── specs/                          # 변경 당시의 SDD 기록
 ```
