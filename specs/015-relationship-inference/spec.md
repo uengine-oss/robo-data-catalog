@@ -7,7 +7,7 @@
 ## 문제
 
 관계 찾기는 Robo Architect 에도 따로 공급되므로 레거시 모더나이저 모듈(이 서비스)에 있어야 한다. 그런데
-가장 나은 판단 모듈(relinfer 1.3)은 Studio 데스크톱 안에만 있었고, 이 서비스의 FK 추론은 원천 DB 에
+가장 나은 판단 모듈(relinfer 1.3, 이어서 1.4)은 Studio 데스크톱 안에만 있었고, 이 서비스의 FK 추론은 원천 DB 에
 `public.infer_fk_candidates` 함수를 설치해야만 돌았다(PostgreSQL 전용, 이름 유사도 위주, 부모 유일성 무시).
 
 ## 계약
@@ -32,7 +32,7 @@
 
 ## 성공 기준
 
-- relinfer 단위 시험 89개가 데스크톱과 같은 결과로 통과한다(`cd relinfer && python3 -m unittest test_relinfer`).
+- relinfer 단위 시험(1.3.0 의 89개, 1.4.0 의 91개)이 데스크톱과 같은 결과로 통과한다(`cd relinfer && python3 -m unittest test_relinfer`).
 - `python3 relinfer/dev/score.py` 가 데스크톱과 같은 수: 다섯 픽스처 합 143/139/122, 맞은 87.8% · 찾은 85.3%
   (`--mirror hard` 도 같음).
 - SQL 어댑터는 같은 행에 대해 relinfer 를 바로 돌린 것과 같은 판단을 낸다(SQLite, `relinfer/test_sql.py`).

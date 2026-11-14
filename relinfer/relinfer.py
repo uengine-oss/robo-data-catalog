@@ -159,10 +159,15 @@ How the decision is made
    (``*_id``, ``*code``) with no name evidence, every value of which is in a small
    lookup table's key (at most 250 rows, same type family). Only when the values
    tell the lookup apart: it is the only small lookup that may hold them, or it is
-   keyed otherwise than 1, 2, 3 ... (codes, numbers with gaps); several keyed
-   1, 2, 3 ... say nothing and are not measured. Other lookups that may hold the
-   values are listed in ``evidence.alternatives``. These are measured last, with
-   what is left of ``max_checks``. ``tiny_table`` — a column of a table of three
+   keyed otherwise than 1, 2, 3 ... (codes, numbers with gaps). Other lookups that
+   may hold the values are listed in ``evidence.alternatives``. These are measured
+   last, with what is left of ``max_checks``. ``ambiguous_lookup`` — the same kind of
+   column (often a role in front of a name no table has, ``<role><thing>id``) whose
+   values several small lookups keyed 1, 2, 3 ... may hold: the values say nothing,
+   so nothing is measured; the lookup whose name parts are nearest the column's is
+   the parent and the others are ``evidence.alternatives`` (nearest first, at most
+   ``AMBIGUOUS_ALT_MAX``), confidence ``AMBIGUOUS_CONF``; at most ``AMBIGUOUS_MAX``
+   such columns per run. ``tiny_table`` — a column of a table of three
    rows or fewer whose weak name (``role_part``, ``code_values``) holds its one
    value: a single value proves little.
 
@@ -215,7 +220,7 @@ import json
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 __all__ = ["infer", "DEFAULT_OPTIONS", "check_options", "type_family", "name_tokens", "suggest_name"]
 
 DEFAULT_OPTIONS: Dict[str, Any] = {
@@ -251,6 +256,9 @@ TINY_ROWS = 3            # a table this small proves little by containment: its 
 LOOKUP_MAX_ROWS = 250    # a small lookup table: a low-cardinality column without a name may point at one
 REVIEW_CONF = 0.25       # confidence of a measured link left for a reviewer (0.2 when others fit too)
 REVIEW_ALT_CONF = 0.2
+AMBIGUOUS_CONF = 0.15    # several small lookups keyed 1, 2, 3 ... may hold the values: not measured, a reviewer picks
+AMBIGUOUS_ALT_MAX = 5    # ... at most this many other lookups listed per column (the rest counted in the detail)
+AMBIGUOUS_MAX = 20       # ... and at most this many such columns per run (the rest counted in `notes`)
 SERIAL_SLACK = 1.25      # a dense serial key: its first values span at most this much more than their count
 MEASURE_MIN = 1000       # integers that read like a measure reach at least this ...
 MEASURE_SPREAD = 10      # ... and span at least this factor between the smallest and the largest
@@ -1712,8 +1720,30 @@ def _review_parents(child: _Col, compatible: Sequence[_Col], existing_pairs: Ite
         return possible, possible[:1]
     keyed_otherwise = [p for p in possible if not _dense_serial(p)]
     if not keyed_otherwise:
-        return None
+        # several lookups keyed 1, 2, 3 ...: the values tell them apart no more than a guess would, so
+        # none is measured — the caller lists them for a reviewer (`ambiguous_lookup`), nearest name first
+        return possible, []
     return possible, keyed_otherwise[:max(0, opts["top_parents"])]
+
+
+def _name_nearness(child: _Col, parent: _Col) -> Tuple[float, float]:
+    """How near the column's name (its key suffix off) is to the lookup's table name: the best
+    character similarity of a word of one to a word of the other, then of the whole names run
+    together — only to order lookups that the values cannot tell apart. Deterministic."""
+    words = list(child.exp)
+    if words and _key_suffix(child):
+        words = words[:-1]
+    words = [w for w in words if w.isalpha()] or [w for w in child.exp if w.isalpha()]
+    other = [w for w in parent.table_exp if w.isalpha()]
+    if not words or not other:
+        return (0.0, 0.0)
+    whole = difflib.SequenceMatcher(None, "".join(words), "".join(other)).ratio()
+    best = 0.0
+    for a in words:
+        for b in other:
+            if len(a) >= 3 and len(b) >= 3:
+                best = max(best, difflib.SequenceMatcher(None, a, b).ratio())
+    return (round(max(best, whole), 4), round(whole, 4))
 
 
 # --------------------------------------------------------------------------
@@ -2486,8 +2516,26 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
             notes.append(f"max_checks reached: {len(want) - room} check(s) of low-cardinality columns "
                          "against small lookup tables were not made")
         meter.run(want[:room])
+    ambiguous: List[Tuple[float, str, str, _Cand]] = []
     for k in sorted(reviews):
         child, (possible, measure), reason, detail, looks_like_ref = reviews[k]
+        if not measure:
+            # several lookups keyed 1, 2, 3 ... may hold every value: not measured, listed for a reviewer
+            near = sorted(possible, key=lambda p: (tuple(-x for x in _name_nearness(child, p)), p.distinct or 0,
+                                                   p.table, p.name))
+            best = _Cand(child, near[0], 0.0, "value_only", _RULE_RANK["value_only"], "review")
+            best.parent_unique = True
+            best.review = "ambiguous_lookup"
+            best.alternatives = [f"{p.table}.{p.name}" for p in near[1:1 + AMBIGUOUS_ALT_MAX]]
+            more = len(near) - 1 - len(best.alternatives)
+            vals = sorted(_int_values(child.known)) if child.family == "int" else []
+            shown = (f" ({vals[0]}..{vals[-1]})" if len(vals) >= 2 else "") if vals else ""
+            best.review_detail = (f"{child.distinct} distinct value(s){shown} and no name evidence: {len(near)} small "
+                                  "lookup tables keyed 1, 2, 3 ... may hold them all, so the values tell them apart "
+                                  "no better than a guess and none was measured; nearest by name first"
+                                  + (f" ({more} more not listed)" if more > 0 else "") + "; for a reviewer")
+            ambiguous.append((tuple(-x for x in _name_nearness(child, near[0])), child.table, child.name, best))
+            continue
         fits = []
         for p in measure:
             res = meter.memo.get((child.table, child.name, p.table, p.name))
@@ -2512,6 +2560,11 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
         best.review_detail = (f"{child.distinct} distinct value(s) and no name evidence: every value is in "
                               f"{best.parent.table}.{best.parent.name}, {lookup}; values alone, for a reviewer")
         review_out.append(best)
+    ambiguous.sort(key=lambda a: a[:3])
+    review_out.extend(a[3] for a in ambiguous[:AMBIGUOUS_MAX])
+    if len(ambiguous) > AMBIGUOUS_MAX:
+        notes.append(f"{len(ambiguous) - AMBIGUOUS_MAX} more low-cardinality column(s) fit several small lookup "
+                     f"tables keyed 1, 2, 3 ...; not listed (at most {AMBIGUOUS_MAX} ambiguous_lookup entries)")
     held_children = {(c.child.table, c.child.name) for c in accepted}
     for k in sorted(few):
         if k in held_children:
@@ -2720,6 +2773,8 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
         sparse = share is not None and share < SPARSE_SHARE and not c.unverified
         if c.unverified:
             conf = round(UNVERIFIED_FACTOR * (0.5 + 0.5 * c.score), 3)
+        elif c.review == "ambiguous_lookup":
+            conf = AMBIGUOUS_CONF
         elif c.review:
             conf = REVIEW_ALT_CONF if c.alternatives else REVIEW_CONF
         else:

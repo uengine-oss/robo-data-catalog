@@ -11,7 +11,7 @@ Ontological Studio 데스크톱은 이 폴더를 고정한 커밋에서 그대�
 | `fabric.py` | 어댑터: Ontological 패브릭 문장(`SHOW COLUMN STATS` · `SHOW VALUE OVERLAP`)을 Bolt 로 보내 잰다. 기본 경로 |
 | `suggest.py` | `fabric.py` 의 명령 입구 — stdin 요청 JSON → stdout 결과 JSON (Studio 데스크톱 브리지가 실행) |
 | `sql.py` | 어댑터: 같은 측정을 일반 SQL 로, 질의 함수 하나(`query(datasource, sql)`)를 통해. 엔진이 없는 곳(robo-data-fabric) 용 |
-| `test_relinfer.py` | 코어와 fabric 어댑터 단위 시험 89개 |
+| `test_relinfer.py` | 코어와 fabric 어댑터 단위 시험 91개 |
 | `test_sql.py` | SQL 어댑터 시험(SQLite) — 같은 행이면 relinfer 를 바로 돌린 결과와 같다 |
 | `dev/score.py` | 개발용 픽스처로 선언된 FK 대비 맞은 비율·찾은 비율을 잰다(DB 없이) |
 | `dev/extract.py` | PostgreSQL 에서 픽스처를 만든다 |
@@ -20,13 +20,14 @@ Ontological Studio 데스크톱은 이 폴더를 고정한 커밋에서 그대�
 ## 시험
 
 ```bash
-cd relinfer && python3 -m unittest            # 코어·fabric 89 + SQL 어댑터 9
+cd relinfer && python3 -m unittest            # 코어·fabric 91 + SQL 어댑터 9
 python3 relinfer/dev/score.py                 # all 143/139/122 — 맞은 87.8% · 찾은 85.3%
 python3 relinfer/dev/score.py --mirror hard   # 사본 표가 섞여도 같은 수
 ```
 
 `dev/score.py` 는 기준 수치를 지켜야 한다: 다섯 픽스처 합 `declared 143 · suggested 139 · correct 122`,
-`precision 87.8% · recall 85.3%`, `--mirror hard` 에서도 같다. 바꾼 뒤 수가 내려가면 그 변경은 되돌린다.
+`precision 87.8% · recall 85.3%`(1.4.0 의 확인 못 한 후보 `unver 9[4]`), `--mirror hard` 에서도 같다. 바꾼 뒤 수가
+내려가면 그 변경은 되돌린다.
 
 ## 바꾸는 법
 

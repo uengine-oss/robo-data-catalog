@@ -1468,12 +1468,55 @@ class LookupReviewTests(unittest.TestCase):
             self.assertIsNone(rel(res, "ops.legs", col), col)  # never a relationship
         self.assertFalse(rejections(res, "ops.legs", "legtypeid", "low_cardinality"))
 
-    def test_small_numbers_in_several_serial_lookups_say_nothing(self):
+    def test_small_numbers_in_several_serial_lookups_go_to_review_unmeasured(self):
+        """1/2/3 fit priorities (1 .. 5) and regions (1 .. 60) alike: the values say nothing, so nothing is
+        measured — but the column is listed for a reviewer (`ambiguous_lookup`, 1.4.0), not dropped."""
         db = self.db()
         res = run(db)
-        self.assertIsNone(unverified(res, "ops.legs", "urgencyid"))  # 1/2/3: in priorities and regions
-        self.assertTrue(rejections(res, "ops.legs", "urgencyid", "low_cardinality"))
+        u = unverified(res, "ops.legs", "urgencyid")
+        self.assertEqual(u["evidence"]["review"], "ambiguous_lookup")
+        self.assertLessEqual(u["confidence"], 0.2)
+        found = {f"{u['parent_table']}.{u['parent_column']}", *u["evidence"]["alternatives"]}
+        self.assertEqual(found, {"ref.priorities.priorityid", "ref.regions.regionid"})
+        self.assertEqual((u["evidence"]["sampled"], u["evidence"]["ratio"]), (0, 0.0))
+        self.assertIn("none was measured", u["evidence"]["detail"])
+        self.assertIsNone(rel(res, "ops.legs", "urgencyid"))
+        self.assertFalse(rejections(res, "ops.legs", "urgencyid", "low_cardinality"))
         self.assertFalse([c for c in db.calls if c[1] == "urgencyid"])  # not measured
+
+    def _lookups(self, db, names):
+        for name, n in names:
+            key = name.split(".")[1].rstrip("s") + "id"
+            db.add(name, [(key, "integer", False), ("label", "text", False)], [(i, f"{name} {i}") for i in range(1, n + 1)])
+
+    def test_ambiguous_lookups_are_ordered_by_name_parts(self):
+        """A role in front of a name no table has (`<role><thing>id`): the lookups keyed 1, 2, 3 ... are listed
+        nearest name first — the one sharing a word with the column before one that shares none."""
+        db = FakeDB()
+        self._lookups(db, [("ref.paymodes", 4), ("ref.colorcodes", 12), ("ref.carriermodes", 9)])
+        db.add("ops.trips", [("tripid", "integer", False), ("backupcarrierid", "integer", False)],
+               [(i, i % 3 + 1) for i in range(1, 61)])
+        res = run(db)
+        u = unverified(res, "ops.trips", "backupcarrierid")
+        self.assertEqual(u["evidence"]["review"], "ambiguous_lookup")
+        self.assertEqual(u["parent_table"], "ref.carriermodes")          # shares "carrier"
+        self.assertEqual(set(u["evidence"]["alternatives"]), {"ref.colorcodes.colorcodeid", "ref.paymodes.paymodeid"})
+        self.assertIsNone(rel(res, "ops.trips", "backupcarrierid"))
+        self.assertEqual(run(db)["unverified"], res["unverified"])         # deterministic
+
+    def test_ambiguous_lookups_do_not_flood_the_list(self):
+        db = FakeDB()
+        self._lookups(db, [(f"ref.kind{c}s", 5 + i) for i, c in enumerate("abcdefgh")])   # 8 lookups 1 .. 5+
+        cols = [(f"slot{n}id", "integer", False) for n in range(1, 26)]                  # 25 such columns
+        db.add("ops.grid", [("gridid", "integer", False), *cols],
+               [(i, *[(i + n) % 3 + 1 for n in range(25)]) for i in range(1, 61)])
+        res = run(db)
+        amb = [u for u in res["unverified"] if u["evidence"].get("review") == "ambiguous_lookup"]
+        self.assertEqual(len(amb), relinfer.AMBIGUOUS_MAX)
+        self.assertTrue(all(len(u["evidence"]["alternatives"]) == relinfer.AMBIGUOUS_ALT_MAX for u in amb))
+        self.assertIn("2 more not listed", amb[0]["evidence"]["detail"])
+        self.assertTrue(any("5 more low-cardinality column(s)" in n for n in res["notes"]))
+        self.assertFalse(res["relationships"])
 
     def test_one_lookup_alone_may_hold_them(self):
         res = run(self.db())
