@@ -20,7 +20,7 @@ Ontological Studio 데스크톱은 이 폴더를 고정한 커밋에서 그대�
 ## 시험
 
 ```bash
-cd relinfer && python3 -m unittest            # 코어·fabric 107 + SQL 어댑터 9
+cd relinfer && python3 -m unittest            # 코어·fabric 110 + SQL 어댑터 9
 python3 relinfer/dev/score.py                 # all 143/139/122 — 맞은 87.8% · 찾은 85.3% · comp 2[1]
 python3 relinfer/dev/score.py --mirror hard   # 사본 표가 섞여도 같은 수
 python3 relinfer/dev/score.py --with-kinds    # 뷰를 알려 주면 143/138/122 — 맞은 88.4%
@@ -33,7 +33,12 @@ python3 relinfer/dev/score.py --with-kinds    # 뷰를 알려 주면 143/138/122
 
 Studio 데스크톱의 복사본(`resources/relinfer`)에는 `__init__.py` · `relinfer.py` · `fabric.py` · `suggest.py` ·
 `test_relinfer.py` · 이 README 만 있다(측정은 패브릭으로만 하므로 `sql.py` · `test_sql.py` · `dev/` 는 없다).
-그쪽에서는 `python3 -m unittest` 가 107개, 점수는 데스크톱의 `test/relinfer-score.py` 가 같은 수를 낸다.
+그쪽에서는 `python3 -m unittest` 가 110개, 점수는 데스크톱의 `test/relinfer-score.py` 가 같은 수를 낸다.
+
+1.6.0: 값 종류가 적은 식별자 이름 열을 작은 참조 표에 재 볼 때, 1, 2, 3 … 이 아닌 키의 참조 표를 먼저 재고 그중 어느 것도
+값을 다 담지 못하면 예전에는 `low_cardinality` 로 버렸다 — 값을 다 담을 수 있는 1, 2, 3 … 키의 참조 표는 재지도 않은 채.
+이제 그런 표가 하나 남으면 그것을 재어 값을 다 담으면 검토 목록(`unverified`, `review: low_cardinality`)으로, 여럿이면
+재지 않고 `ambiguous_lookup` 으로 싣는다(이름 가까운 순, 잰 표는 `detail` 에). 개발용 점수는 그대로다.
 
 ## 바꾸는 법
 

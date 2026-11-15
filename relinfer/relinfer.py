@@ -298,7 +298,7 @@ import json
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 __all__ = ["infer", "DEFAULT_OPTIONS", "check_options", "type_family", "name_tokens", "suggest_name"]
 
 DEFAULT_OPTIONS: Dict[str, Any] = {
@@ -3150,6 +3150,43 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
                 cand.sampled, cand.matched, cand.ratio = sampled, matched, ratio
                 cand.parent_unique = True if pu is None else pu
                 fits.append(cand)
+        if not fits:
+            # The lookups keyed otherwise than 1, 2, 3 ... were measured first and none holds every value; the
+            # lookups keyed 1, 2, 3 ... that may hold them were not measured. Rejecting the column here dropped a
+            # reference whose lookup does hold every value (1.6.0): one such lookup left is measured now and, if it
+            # holds them all, goes to the reviewer; several are listed unmeasured (`ambiguous_lookup`).
+            serial = [p for p in possible if p not in measure and _dense_serial(p)]
+            if len(serial) == 1:
+                pair = (child.table, child.name, serial[0].table, serial[0].name)
+                if pair not in meter.memo and meter.left() > 0:
+                    meter.run([pair])
+                res = meter.memo.get(pair)
+                try:
+                    sampled, matched, ratio, pu = _reading(res) if res is not None else (0, 0, 0.0, None)
+                except Exception:
+                    sampled, matched, ratio, pu = 0, 0, 0.0, None
+                if sampled >= 1 and ratio >= FULL_RATIO and pu is not False:
+                    cand = _Cand(child, serial[0], 0.0, "value_only", _RULE_RANK["value_only"], "review")
+                    cand.sampled, cand.matched, cand.ratio = sampled, matched, ratio
+                    cand.parent_unique = True if pu is None else pu
+                    fits.append(cand)
+                    measure = list(measure) + serial
+            elif len(serial) > 1:
+                near = sorted(serial, key=lambda p: (tuple(-x for x in _name_nearness(child, p)), p.distinct or 0,
+                                                     p.table, p.name))
+                best = _Cand(child, near[0], 0.0, "value_only", _RULE_RANK["value_only"], "review")
+                best.parent_unique = True
+                best.review = "ambiguous_lookup"
+                best.alternatives = [f"{p.table}.{p.name}" for p in near[1:1 + AMBIGUOUS_ALT_MAX]]
+                more = len(near) - 1 - len(best.alternatives)
+                checked = ", ".join(f"{p.table}.{p.name}" for p in measure)
+                best.review_detail = (f"{child.distinct} distinct value(s) and no name evidence: not every value is in "
+                                      f"{checked} (measured); {len(near)} small lookup tables keyed 1, 2, 3 ... may hold "
+                                      "them all, so the values tell them apart no better than a guess and none of "
+                                      "those was measured; nearest by name first"
+                                      + (f" ({more} more not listed)" if more > 0 else "") + "; for a reviewer")
+                ambiguous.append((tuple(-x for x in _name_nearness(child, near[0])), child.table, child.name, best))
+                continue
         if not fits:
             if looks_like_ref:
                 _reject(rejected, child, None, reason, detail)

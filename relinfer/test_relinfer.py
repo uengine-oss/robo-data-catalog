@@ -1518,6 +1518,48 @@ class LookupReviewTests(unittest.TestCase):
         self.assertTrue(any("5 more low-cardinality column(s)" in n for n in res["notes"]))
         self.assertFalse(res["relationships"])
 
+    def _gated(self, serial_lookups):
+        db = FakeDB()
+        # gates numbered 5, 7, 9 ... 43 (gaps): the stats show ten of them, so small numbers "may" be there
+        db.add("ref.gates", [("gateid", "integer", False), ("label", "text", False)],
+               [(5 + 2 * i, f"G{i}") for i in range(20)])
+        for name, n in serial_lookups:
+            key = name.split(".")[1].rstrip("s") + "id"
+            db.add(name, [(key, "integer", False), ("label", "text", False)], [(i, f"{name} {i}") for i in range(1, n + 1)])
+        db.add("ops.runs", [("runid", "integer", False), ("altlevelid", "integer", False)],
+               [(i, i % 3 + 1) for i in range(1, 61)])
+        return db
+
+    def test_a_serial_lookup_left_when_the_others_do_not_hold_the_values(self):
+        """1.6.0: the lookup keyed otherwise (gates 100, 110 ...) was measured first and holds none of 1/2/3; the one
+        lookup keyed 1, 2, 3 ... that may hold them was never measured, and the column was rejected as
+        `low_cardinality`. Now that lookup is measured and, holding every value, goes to the reviewer."""
+        db = self._gated([("ref.tiers", 4)])
+        res = run(db)
+        u = unverified(res, "ops.runs", "altlevelid")
+        self.assertEqual((u["parent_table"], u["parent_column"]), ("ref.tiers", "tierid"))
+        self.assertEqual(u["evidence"]["review"], "low_cardinality")
+        self.assertEqual((u["evidence"]["sampled"], u["evidence"]["ratio"]), (3, 1.0))
+        self.assertNotIn("alternatives", u["evidence"])
+        self.assertIsNone(rel(res, "ops.runs", "altlevelid"))
+        self.assertFalse(rejections(res, "ops.runs", "altlevelid", "low_cardinality"))
+        self.assertIn(("ops.runs", "altlevelid", "ref.gates", "gateid"), db.calls)
+
+    def test_several_serial_lookups_left_are_listed_unmeasured(self):
+        db = self._gated([("ref.tiers", 4), ("ref.bands", 6)])
+        res = run(db)
+        u = unverified(res, "ops.runs", "altlevelid")
+        self.assertEqual(u["evidence"]["review"], "ambiguous_lookup")
+        found = {f"{u['parent_table']}.{u['parent_column']}", *u["evidence"]["alternatives"]}
+        self.assertEqual(found, {"ref.tiers.tierid", "ref.bands.bandid"})
+        self.assertIn("ref.gates.gateid (measured)", u["evidence"]["detail"])
+        self.assertFalse([c for c in db.calls if c[1] == "altlevelid" and c[2] != "ref.gates"])
+
+    def test_a_serial_lookup_that_does_not_hold_them_still_rejects(self):
+        db = self._gated([("ref.tiers", 2)])          # 1/2 only — 3 is not there
+        res = run(db)
+        self.assertFalse([u for u in res["unverified"] if u["child_column"] == "altlevelid"])
+
     def test_one_lookup_alone_may_hold_them(self):
         res = run(self.db())
         u = unverified(res, "ops.legs", "stagenumid")  # 41/43: only regions (1 .. 60) is that long
