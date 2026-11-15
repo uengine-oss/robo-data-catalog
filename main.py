@@ -6,6 +6,8 @@ Analyzer 그래프를 조회하고 스키마 설명, FK, 계보, 샘플 문맥�
     uvicorn main:app --host 0.0.0.0 --port 5503 --reload
 """
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -18,6 +20,7 @@ from api.schema import router as schema_router
 from api.schema_edit import router as schema_edit_router
 from api.search import router as search_router
 from api.table_samples import router as table_samples_router
+from shared.config import capabilities
 from shared.config.settings import CATALOG_SETTINGS
 from shared.observability.logger import get_catalog_logger, setup_catalog_logging
 
@@ -31,7 +34,15 @@ logger = get_catalog_logger(__name__)
 # FastAPI 앱 설정
 # =============================================================================
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # 배포 구성(DEPLOY_VARIANT)을 붙은 엔진과 대조한다 — 다르면 예외로 기동을 멈춘다.
+    await capabilities.startup()
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="ROBO Data Catalog",
     description="스키마 조회·설명 보완·FK(관계 추론)·계보·샘플 문맥 서비스",
     version=CATALOG_SETTINGS.version,

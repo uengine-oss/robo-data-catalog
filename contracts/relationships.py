@@ -27,7 +27,8 @@ class RelationshipInferenceRequest(BaseModel):
     dialect: Optional[str] = Field(None, max_length=32, description="sql: postgres (default), mysql, mssql, oracle, sqlite")
     options: Optional[Any] = None
     llm: bool = Field(False, description="let the Catalog's LLM choose among verified parents of an unnamed column")
-    persist: bool = Field(False, description="sql: store accepted relationships as Catalog FK edges ('inferred')")
+    persist: bool = Field(False, description="store accepted relationships as Catalog FK edges ('inferred') and "
+                                            "review entries as FK_CANDIDATE edges between the Analyzer's tables")
 
     def as_request(self) -> dict:
         body = self.model_dump(by_alias=True, exclude_none=True)
@@ -38,3 +39,21 @@ class RelationshipInferenceRequest(BaseModel):
     @classmethod
     def names_ok(cls, names: List[str]) -> bool:
         return all(isinstance(n, str) and re.fullmatch(_NAME, n) for n in names)
+
+
+class InferredRelationshipRef(BaseModel):
+    """One review candidate (or inferred FK) by its ends: POST /schema/inferred-relationships/{accept,dismiss}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    datasource: str = Field(..., min_length=1, max_length=128, pattern=_NAME)
+    from_schema: Optional[str] = Field(None, max_length=128)
+    from_table: str = Field(..., min_length=1, max_length=256)
+    from_columns: List[str] = Field(..., min_length=1, max_length=3)
+    to_schema: Optional[str] = Field(None, max_length=128)
+    to_table: str = Field(..., min_length=1, max_length=256)
+    to_columns: List[str] = Field(..., min_length=1, max_length=3)
+
+    def columns_aligned(self) -> bool:
+        return len(self.from_columns) == len(self.to_columns) and all(
+            isinstance(c, str) and c.strip() for c in [*self.from_columns, *self.to_columns])

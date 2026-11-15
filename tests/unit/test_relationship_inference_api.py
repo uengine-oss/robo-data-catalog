@@ -17,7 +17,9 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
+import enrichment.fk_store as fk_store
 import enrichment.relationships as relationships
+from shared.config import capabilities
 from enrichment.orchestrator import _EnrichmentProgress, _foreign_key_events
 from relinfer.test_relinfer import FakeDB, erp_db, run
 from relinfer.test_sql import SqliteSources
@@ -69,12 +71,27 @@ def fake_neo4j(db: FakeDB, seen: list):
 
 
 class FakeGraph:
-    """The Catalog graph: Analyzer TABLE/COLUMN rows for the db, FK edges, and what was written."""
+    """The Catalog graph: Analyzer TABLE/COLUMN rows for the db, FK edges, and fk_store's reads and writes."""
 
     def __init__(self, db: FakeDB, declared=()):
         self.db = db
         self.declared = list(declared)
         self.written = []
+        self.tables = {}
+        for t in sorted(db.tables):
+            ds, name = t.split(".", 1)
+            self.tables[f"t:{t}"] = {"id": f"t:{t}", "datasource": ds, "schema": None, "name": name}
+        self.edges = []
+        for n, (c, cc, pt, pc) in enumerate(self.declared):
+            self.edges.append({"rid": f"d{n}", "type": "FK", "sid": f"t:{c}", "tid": f"t:{pt}",
+                               "props": {"_owner": "analyzer", "from_column": cc, "to_column": pc}})
+        self._next = 0
+
+    def _edge_row(self, e):
+        s, t = self.tables[e["sid"]], self.tables[e["tid"]]
+        return {"rid": e["rid"], "type": e["type"], "props": dict(e["props"]),
+                "sid": e["sid"], "from_datasource": s["datasource"], "from_schema": s["schema"], "from_table": s["name"],
+                "tid": e["tid"], "to_datasource": t["datasource"], "to_schema": t["schema"], "to_table": t["name"]}
 
     async def execute_queries(self, queries, params=None):
         out = []
@@ -89,12 +106,30 @@ class FakeGraph:
                 out.append([{"from_datasource": c.split(".")[0], "from_schema": None, "from_table": c.split(".", 1)[1], "from_column": cc,
                              "to_datasource": pt.split(".")[0], "to_schema": None, "to_table": pt.split(".", 1)[1], "to_column": pc}
                             for c, cc, pt, pc in self.declared])
-            elif text == relationships.REMOVE_STALE_QUERY:
-                self.written.append(("remove", p["keep"]))
-                out.append([{"removed": 0}])
-            elif text == relationships.PERSIST_QUERY:
-                self.written.append(("persist", p["items"]))
-                out.append([{"persisted": len(p["items"])}])
+            elif text == fk_store.TABLES_QUERY:
+                out.append([dict(t) for t in self.tables.values() if t["datasource"] in p["datasources"]])
+            elif text == fk_store.EDGES_QUERY:
+                out.append([self._edge_row(e) for e in self.edges
+                            if self.tables[e["sid"]]["datasource"] in p["datasources"]])
+            elif text == fk_store.DELETE_QUERY:
+                self.written.append(("delete", list(p["ids"])))
+                self.edges = [e for e in self.edges if e["rid"] not in p["ids"]]
+                out.append([])
+            elif text == fk_store.UPDATE_QUERY:
+                self.written.append(("update", p["items"]))
+                for item in p["items"]:
+                    for e in self.edges:
+                        if e["rid"] == item["rid"]:
+                            e["props"].update(item["props"])
+                out.append([{"updated": len(p["items"])}])
+            elif text in (fk_store.CREATE_FK_QUERY, fk_store.CREATE_CANDIDATE_QUERY):
+                kind = "FK" if text == fk_store.CREATE_FK_QUERY else "FK_CANDIDATE"
+                self.written.append((kind, p["items"]))
+                for item in p["items"]:
+                    self._next += 1
+                    self.edges.append({"rid": f"n{self._next}", "type": kind, "sid": item["sid"], "tid": item["tid"],
+                                       "props": dict(item["props"])})
+                out.append([{"created": len(p["items"])}])
             else:
                 raise AssertionError("unexpected graph query")
         return out
@@ -122,6 +157,9 @@ def gateway_over(src: SqliteSources):
         async def fetch_rows(self, session, sql, max_rows=1000, max_retries=3):
             return src.query(self.datasource, sql)[:max_rows]
 
+        async def relation_kinds(self, session):
+            return None
+
     return Gateway
 
 
@@ -129,17 +167,23 @@ def pairs(rows):
     return [(r["child_table"], r["child_column"], r["parent_table"], r["parent_column"]) for r in rows]
 
 
+def variant(name):
+    """Pin the deployment's capabilities as the start-up probe would have set them."""
+    return mock.patch.object(capabilities, "_CURRENT", capabilities.unprobed(name))
+
+
 class RelationshipInferenceApiTest(unittest.TestCase):
     def setUp(self):
         from main import app
-        self.client = TestClient(app)
+        self.client = TestClient(app)   # not entered: no start-up probe
 
     def post(self, body):
         return self.client.post("/robo/schema/infer-relationships", json=body)
 
     def test_fabric_source_gives_relinfers_judgement(self):
         seen = []
-        with mock.patch.dict(sys.modules, {"neo4j": fake_neo4j(erp_db(), seen)}), \
+        with mock.patch.dict(sys.modules, {"neo4j": fake_neo4j(erp_db(), seen)}), variant("ontological"), \
+                mock.patch.object(relationships, "CatalogGraphDatabase", lambda: FakeGraph(erp_db())), \
                 mock.patch.object(relationships, "CATALOG_SETTINGS", settings(fabric_uri="bolt://engine.test", workers=4)):
             r = self.post({"datasources": ["erp"], "options": {"max_checks": 600}})
         self.assertEqual(r.status_code, 200, r.text)
@@ -164,15 +208,49 @@ class RelationshipInferenceApiTest(unittest.TestCase):
         self.assertEqual(seen, [])
 
     def test_fabric_without_an_engine_is_503(self):
-        with mock.patch.object(relationships, "CATALOG_SETTINGS", settings()):
+        with mock.patch.object(relationships, "CATALOG_SETTINGS", settings()), variant("neo4j-mindsdb"):
             r = self.post({"source": "fabric", "datasources": ["erp"]})
         self.assertEqual(r.status_code, 503)
         self.assertIn("ONTOLOGICAL_FABRIC_URI", r.json()["detail"])
 
-    def test_persist_is_for_the_sql_source(self):
-        with mock.patch.object(relationships, "CATALOG_SETTINGS", settings(fabric_uri="bolt://engine.test")):
-            r = self.post({"source": "fabric", "datasources": ["erp"], "persist": True})
-        self.assertEqual(r.status_code, 400)
+    def test_default_source_follows_the_deployment(self):
+        with variant("ontological"):
+            self.assertEqual(relationships.choose_source(None), "fabric")
+        with variant("neo4j-mindsdb"):
+            self.assertEqual(relationships.choose_source(None), "sql")
+
+    def test_fabric_source_persists_inferred_fks_and_review_candidates(self):
+        seen = []
+        db = erp_db()
+        direct = run(erp_db(), options={"max_checks": 600})
+        declared = pairs(direct["relationships"])[:1]
+        graph = FakeGraph(db, declared=declared)
+        with mock.patch.dict(sys.modules, {"neo4j": fake_neo4j(erp_db(), seen)}), variant("ontological"), \
+                mock.patch.object(relationships, "CatalogGraphDatabase", lambda: graph), \
+                mock.patch.object(relationships, "CATALOG_SETTINGS", settings(fabric_uri="bolt://engine.test")):
+            r = self.post({"datasources": ["erp"], "persist": True, "options": {"max_checks": 600}})
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        expected = [p for p in pairs(direct["relationships"]) if p not in declared]
+        self.assertEqual(pairs(body["relationships"]), expected)          # the declared FK (a hint) is known
+        self.assertEqual(body["hints"]["declared_fks"], 1)
+        inferred = [e for e in graph.edges if e["type"] == "FK" and e["props"].get("inferred")]
+        self.assertEqual(len(inferred), len(expected))
+        self.assertTrue(all(e["props"]["description"] == "inferred" and e["props"]["_owner"] == "catalog"
+                            and e["props"]["status"] == "inferred" for e in inferred))
+        fk = body["fk"]
+        self.assertEqual(len(fk["declared"]), 1)
+        self.assertEqual(len(fk["inferred"]), len(expected))
+        self.assertTrue(all(rel["kind"] == "inferred" and rel["from_columns"] for rel in fk["inferred"]))
+        self.assertEqual(len(fk["review"]), len(direct["unverified"]))
+
+        # a second run keeps the same edges (updated, not duplicated)
+        with mock.patch.dict(sys.modules, {"neo4j": fake_neo4j(erp_db(), seen)}), variant("ontological"), \
+                mock.patch.object(relationships, "CatalogGraphDatabase", lambda: graph), \
+                mock.patch.object(relationships, "CATALOG_SETTINGS", settings(fabric_uri="bolt://engine.test")):
+            again = self.post({"datasources": ["erp"], "persist": True, "options": {"max_checks": 600}}).json()
+        self.assertEqual(len([e for e in graph.edges if e["type"] == "FK" and e["props"].get("inferred")]), len(expected))
+        self.assertEqual(again["fk"]["inferred"], fk["inferred"])
 
     def test_unknown_fields_and_bad_names_are_refused(self):
         self.assertEqual(self.post({"datasources": ["erp"], "max_checks": 5}).status_code, 422)
@@ -185,7 +263,7 @@ class RelationshipInferenceApiTest(unittest.TestCase):
         graph = FakeGraph(db, declared=declared)
         src = SqliteSources(db)
         try:
-            with mock.patch.object(relationships, "CATALOG_SETTINGS", settings(workers=2)), \
+            with mock.patch.object(relationships, "CATALOG_SETTINGS", settings(workers=2)), variant("neo4j-mindsdb"), \
                     mock.patch.object(relationships, "CatalogGraphDatabase", lambda: graph), \
                     mock.patch.object(relationships, "DataFabricQueryGateway", gateway_over(src)):
                 r = self.post({"source": "sql", "datasources": ["erp"], "dialect": "sqlite", "persist": True})
@@ -197,15 +275,17 @@ class RelationshipInferenceApiTest(unittest.TestCase):
         expected = [p for p in pairs(direct["relationships"]) if p not in declared]
         self.assertEqual(pairs(body["relationships"]), expected)        # the declared one is not suggested again
         self.assertEqual([tuple(a) for a in body["already"]], declared)
-        stored = dict(graph.written)["persist"]
+        stored = [i for kind, items in graph.written if kind == "FK" for i in items]
         self.assertEqual(len(stored), len(expected))
-        self.assertEqual(body["persisted"], {"persisted": len(expected), "removed": 0, "accepted": len(expected)})
-        first = stored[0]
-        self.assertEqual((first["from_datasource"], first["from_schema"]), ("erp", None))
+        self.assertEqual(body["persisted"]["persisted"], len(expected))
+        self.assertEqual(body["persisted"]["removed"], 0)
+        first = stored[0]["props"]
+        self.assertEqual((first["_owner"], first["description"], first["inferred"]), ("catalog", "inferred", True))
         self.assertIn(first["name_rule"], {r["evidence"]["name_rule"] for r in direct["relationships"]})
+        self.assertEqual(len(body["fk"]["inferred"]), len(expected))
 
     def test_sql_source_needs_datasources(self):
-        with mock.patch.object(relationships, "CATALOG_SETTINGS", settings()):
+        with mock.patch.object(relationships, "CATALOG_SETTINGS", settings()), variant("neo4j-mindsdb"):
             r = self.post({"source": "sql"})
         self.assertEqual(r.status_code, 400)
 
@@ -217,7 +297,7 @@ class EnrichmentForeignKeyPhaseTest(unittest.IsolatedAsyncioTestCase):
         src = SqliteSources(db)
         progress = _EnrichmentProgress()
         try:
-            with mock.patch.object(relationships, "CATALOG_SETTINGS", settings(sql_dialect="sqlite")), \
+            with mock.patch.object(relationships, "CATALOG_SETTINGS", settings(sql_dialect="sqlite")), variant("neo4j-mindsdb"), \
                     mock.patch.object(relationships, "DataFabricQueryGateway", gateway_over(src)):
                 events = [json.loads(e) async for e in _foreign_key_events(client=graph, datasource_name="erp", progress=progress)]
         finally:
@@ -230,7 +310,8 @@ class EnrichmentForeignKeyPhaseTest(unittest.IsolatedAsyncioTestCase):
     async def test_fk_phase_failure_is_visible(self):
         progress = _EnrichmentProgress()
         with mock.patch.object(relationships, "CATALOG_SETTINGS", dataclasses.replace(
-                CATALOG_SETTINGS, metadata_enrichment=dataclasses.replace(MetadataEnrichmentSettings(), data_fabric_url=""))):
+                CATALOG_SETTINGS, metadata_enrichment=dataclasses.replace(MetadataEnrichmentSettings(), data_fabric_url=""))), \
+                variant("neo4j-mindsdb"):
             events = [json.loads(e) async for e in _foreign_key_events(client=FakeGraph(FakeDB()), datasource_name="erp", progress=progress)]
         self.assertEqual(events[-1]["event"], "fk_error")
         self.assertEqual(progress.error_count, 1)

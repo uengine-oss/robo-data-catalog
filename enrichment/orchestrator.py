@@ -11,7 +11,8 @@ import aiohttp
 from enrichment.description import TableDescriptionEnricher
 from enrichment.events import ndjson as _ndjson
 from enrichment.relationships import foreign_key_events
-from integrations.data_fabric import DataFabricQueryGateway
+from integrations.data_fabric import DataFabricQueryGateway, source_query
+from shared.config.capabilities import current as current_capabilities
 from integrations.llm import create_metadata_llm_client
 from graph import schema_queries as schema_metadata_queries
 from graph.database import CatalogGraphDatabase
@@ -47,11 +48,7 @@ async def _description_events(
         progress.schemas.add(schema_name)
         persisted = False
         try:
-            sample = await gateway.fetch_rows(
-                session,
-                DataFabricQueryGateway.sample_sql(f"{schema_name}.{table_name}", 10),
-                max_rows=10,
-            )
+            sample = await gateway.sample_rows(session, table_name, schema=schema_name, limit=10)
             if sample:
                 descriptions = await enricher.generate(
                     table_name, schema_name, sample, table["columns"]
@@ -132,7 +129,7 @@ async def enrichment_events(*, datasource_name: str, api_key: str, fabric_url: s
     if not api_key:
         yield _ndjson({"event": "skip", "reason": "API key missing; enrichment skipped"})
         return
-    if not fabric_url:
+    if not fabric_url and current_capabilities().source.kind != "fabric":
         yield _ndjson(
             {"event": "skip", "reason": "DATA_FABRIC_URL missing; enrichment skipped"}
         )
@@ -141,7 +138,7 @@ async def enrichment_events(*, datasource_name: str, api_key: str, fabric_url: s
     client: CatalogGraphDatabase | None = None
     try:
         client = CatalogGraphDatabase()
-        gateway = DataFabricQueryGateway(base_url=fabric_url, datasource=datasource_name)
+        gateway = source_query(datasource_name, base_url=fabric_url)
         enricher = TableDescriptionEnricher(
             client=client,
             openai_client=create_metadata_llm_client(api_key),

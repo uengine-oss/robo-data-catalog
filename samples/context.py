@@ -177,7 +177,6 @@ class TableSampleContextBuilder:
         table_fqn: str,
         limit: int,
     ) -> Optional[List[Dict[str, Any]]]:
-        """data-fabric 경유 SELECT * LIMIT N."""
-        return await self._db.fetch_rows(
-            session, DataFabricQueryGateway.sample_sql(table_fqn, limit), max_rows=limit
-        )
+        """원천 표의 앞 N행 — SourceQuery 포트(구성 1: QUERY FABRIC, 구성 2: data-fabric SQL)."""
+        schema, _, name = table_fqn.rpartition(".")
+        return await self._db.sample_rows(session, name, schema=schema or None, limit=limit)

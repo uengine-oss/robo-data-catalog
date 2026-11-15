@@ -98,8 +98,9 @@ class MetadataEnrichmentSettings:
 class RelationshipInferenceSettings:
     """relinfer(관계·FK 추론) 측정 설정.
 
-    측정 경로는 둘이다. Ontological 패브릭(Bolt 위 SHOW COLUMN STATS / SHOW VALUE OVERLAP)이 설정되어
-    있으면 그쪽이 기본이고, 없으면 robo-data-fabric(DATA_FABRIC_URL)의 SQL 로 잰다.
+    측정 경로는 둘이고 배포 구성의 능력(``capabilities``)이 고른다: 구성 1 은 Ontological 패브릭
+    (Bolt 위 SHOW COLUMN STATS / SHOW VALUE OVERLAP), 구성 2 는 robo-data-fabric(DATA_FABRIC_URL)의 SQL.
+    ``ONTOLOGICAL_FABRIC_URI`` 를 비우면 구성 1 은 Catalog 의 그래프 연결(NEO4J_*) — 같은 Ontological — 로 잰다.
     """
     fabric_uri: str = field(default_factory=lambda: os.getenv("ONTOLOGICAL_FABRIC_URI", ""))
     fabric_user: str = field(default_factory=lambda: os.getenv("ONTOLOGICAL_FABRIC_USER", "neo4j"))
@@ -116,6 +117,29 @@ class RelationshipInferenceSettings:
     @property
     def fabric_configured(self) -> bool:
         return bool(self.fabric_uri)
+
+
+VARIANTS = ("ontological", "neo4j-mindsdb", "auto")
+
+
+@dataclass(frozen=True)
+class DeploymentSettings:
+    """어느 배포 구성인지 — ``DEPLOY_VARIANT`` (모든 저장소가 같은 이름을 읽는다).
+
+    - ``ontological`` (기본, 2026-11-15 사용자 결정): Ontological DB 하나가 그래프와 데이터 패브릭을 맡는다.
+      원천은 같은 Bolt 위의 패브릭 문장(``SHOW TABLES/COLUMNS``, ``QUERY FABRIC``, ``SHOW COLUMN STATS``)으로만 읽는다.
+    - ``neo4j-mindsdb``: Neo4j(그래프) + MindsDB 시절의 robo-data-fabric(``DATA_FABRIC_URL``, SQL 을 HTTP 로).
+    - ``auto``: 기동 때 붙은 엔진을 보고 정한다.
+
+    기동 때 실제 능력을 확인해(``shared/config/capabilities.py``) 설정과 다르면 기동을 멈춘다.
+    ``DEPLOY_PROBE=false`` 는 그 확인을 끈다(단위 시험 · 그래프 없이 띄우는 개발용) — 그때 ``auto`` 는 쓸 수 없다.
+    """
+    variant: str = field(default_factory=lambda: os.getenv("DEPLOY_VARIANT", "ontological").strip().lower())
+    probe: bool = field(default_factory=lambda: _strict_bool("DEPLOY_PROBE", True))
+
+    def __post_init__(self) -> None:
+        if self.variant not in VARIANTS:
+            raise ValueError(f"DEPLOY_VARIANT must be one of {', '.join(VARIANTS)}")
 
 
 @dataclass(frozen=True)
@@ -140,6 +164,7 @@ class CatalogSettings:
     metadata_enrichment: MetadataEnrichmentSettings = field(default_factory=MetadataEnrichmentSettings)
     relationship_inference: RelationshipInferenceSettings = field(default_factory=RelationshipInferenceSettings)
     discovery: CatalogDiscoverySettings = field(default_factory=CatalogDiscoverySettings)
+    deployment: DeploymentSettings = field(default_factory=DeploymentSettings)
 
     version: str = "2.0.0"
     api_prefix: str = "/robo"

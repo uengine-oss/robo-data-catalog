@@ -1,4 +1,17 @@
-"""Explicit HTTP boundary for read-only queries through robo-data-fabric."""
+"""Read-only access to a source datasource — the SourceQuery port (reports/dual-variation/DESIGN.md §4).
+
+Two adapters with one surface (``check_available`` · ``list_tables`` · ``table_columns`` · ``fetch_rows`` ·
+``sample_rows`` · ``relation_kinds`` · ``kind`` · ``dialect``):
+
+- ``DataFabricQueryGateway`` (here): variant 2 — SQL over HTTP to robo-data-fabric's MindsDB line
+  (``POST /api/query``, ``GET /api/datasources/{ds}/tables[/{t}/schema]``).
+- ``integrations.fabric_statements.FabricStatementGateway``: variant 1 — fabric statements over Bolt
+  (``SHOW TABLES/COLUMNS``, ``QUERY FABRIC``). robo-data-fabric main takes only Cypher at ``/api/query``, so sending
+  it SQL failed (G3/D12).
+
+``source_query(datasource)`` picks the adapter from the start-up capabilities (``source.kind``), never from a
+variant name.
+"""
 
 from __future__ import annotations
 
@@ -48,6 +61,46 @@ class DataFabricQueryGateway:
     @property
     def is_configured(self) -> bool:
         return bool(self._base_url and self._datasource)
+
+    kind = "mindsdb"
+
+    @property
+    def dialect(self) -> str:
+        return CATALOG_SETTINGS.relationship_inference.sql_dialect or "postgres"
+
+    async def list_tables(self, session: aiohttp.ClientSession) -> List[str]:
+        return await list_datasource_tables(self, session)
+
+    async def table_columns(self, session: aiohttp.ClientSession, table: str) -> List[Dict[str, Any]]:
+        return await fetch_datasource_table_schema(self, session, table)
+
+    async def sample_rows(self, session: aiohttp.ClientSession, table: str, schema: str | None = None,
+                          limit: int = 5, catalog: str | None = None) -> List[Dict[str, Any]]:
+        """``SELECT * FROM "catalog"."schema"."table" LIMIT n`` through the source's own SQL."""
+        bounded = max(1, min(int(limit), 1000))
+        quoted = ".".join(f'"{part.replace(chr(34), chr(34) * 2)}"' for part in (catalog, schema, table) if part)
+        return await self.fetch_rows(session, f"SELECT * FROM {quoted} LIMIT {bounded}", max_rows=bounded)
+
+    async def relation_kinds(self, session: aiohttp.ClientSession) -> Dict[str, str] | None:
+        """``schema.table`` (lower case) → ``table`` | ``view`` | ``materialized view``, from the source's own
+        information_schema (MindsDB passes the SELECT through). None when the source does not answer it (G5)."""
+        sql = ("SELECT table_schema, table_name, table_type FROM information_schema.tables "
+               "WHERE table_schema NOT IN ('pg_catalog', 'information_schema')")
+        try:
+            rows = await self.fetch_rows(session, sql, max_rows=1000, max_retries=1)
+        except DataFabricGatewayError as exc:
+            log_catalog_operation("FABRIC", "KINDS_UNKNOWN", type(exc).__name__, logging.INFO)
+            return None
+        kinds: Dict[str, str] = {}
+        for row in rows:
+            lowered = {str(k).lower(): v for k, v in row.items()}
+            name, kind = lowered.get("table_name"), str(lowered.get("table_type") or "").lower()
+            if not name or not kind:
+                continue
+            kind = "view" if "view" in kind else "table"
+            kinds[f"{lowered.get('table_schema') or ''}.{name}".lower()] = kind
+            kinds.setdefault(str(name).lower(), kind)
+        return kinds or None
 
     @staticmethod
     def sample_sql(table_fqn: str, limit: int) -> str:
@@ -238,7 +291,9 @@ async def _fabric_get_json(
 async def list_datasource_tables(
     gateway: "DataFabricQueryGateway", session: aiohttp.ClientSession,
 ) -> List[str]:
-    """``GET /api/datasources/{ds}/tables`` → 테이블명 목록."""
+    """``GET /api/datasources/{ds}/tables`` → 테이블명 목록 (다른 어댑터면 그 어댑터가 답한다)."""
+    if not isinstance(gateway, DataFabricQueryGateway):
+        return await gateway.list_tables(session)
     if not gateway.is_configured:
         raise DataFabricUnavailableError("Data Fabric URL and datasource are required")
     data = await _fabric_get_json(
@@ -263,7 +318,9 @@ async def list_datasource_tables(
 async def fetch_datasource_table_schema(
     gateway: "DataFabricQueryGateway", session: aiohttp.ClientSession, table: str,
 ) -> List[Dict[str, Any]]:
-    """``GET /api/datasources/{ds}/tables/{table}/schema`` → 컬럼 메타 목록."""
+    """``GET /api/datasources/{ds}/tables/{table}/schema`` → 컬럼 메타 목록 (다른 어댑터면 그 어댑터가 답한다)."""
+    if not isinstance(gateway, DataFabricQueryGateway):
+        return await gateway.table_columns(session, table)
     if not gateway.is_configured:
         raise DataFabricUnavailableError("Data Fabric URL and datasource are required")
     data = await _fabric_get_json(
@@ -323,3 +380,18 @@ async def resolve_datasource_objects(
         raise DataFabricUnavailableError(
             f"Data Fabric object resolution failed ({type(exc).__name__})"
         ) from exc
+
+
+def source_query(datasource: str = "", base_url: str | None = None):
+    """The SourceQuery adapter for this deployment: fabric statements (variant 1) or robo-data-fabric SQL
+    (variant 2), chosen by the start-up capability ``source.kind``."""
+    from shared.config.capabilities import current
+
+    if current().source.kind == "fabric":
+        from integrations.fabric_statements import FabricStatementGateway
+
+        return FabricStatementGateway(datasource=datasource)
+    return DataFabricQueryGateway(
+        base_url=CATALOG_SETTINGS.metadata_enrichment.data_fabric_url if base_url is None else base_url,
+        datasource=datasource,
+    )

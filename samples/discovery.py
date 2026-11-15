@@ -283,16 +283,6 @@ def _normalize_columns(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return normalized
 
 
-def _sample_sql(table: DiscoveredTableIdentity, limit: int) -> str:
-    identifiers = [
-        value for value in (table.catalog, table.schema, table.name) if value
-    ]
-    quoted = ".".join(
-        f'"{identifier.replace(chr(34), chr(34) * 2)}"'
-        for identifier in identifiers
-    )
-    return f"SELECT * FROM {quoted} LIMIT {limit}"
-
 
 class TableDiscoveryService:
     """Fabric inventory sealing plus bounded page-detail collection."""
@@ -397,10 +387,9 @@ class TableDiscoveryService:
                 columns = _normalize_columns(raw_columns)
             if sample_limit:
                 try:
-                    sample_rows = await self._db.fetch_rows(
-                        session,
-                        _sample_sql(table, sample_limit),
-                        max_rows=sample_limit,
+                    sample_rows = await self._db.sample_rows(
+                        session, table.name, schema=table.schema or None,
+                        limit=sample_limit, catalog=table.catalog or None,
                     ) or []
                 except DataFabricDatasourceNotFoundError:
                     raise

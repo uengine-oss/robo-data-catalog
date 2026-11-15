@@ -6,7 +6,9 @@ from integrations.data_fabric import DataFabricUnavailableError
 
 
 class _FailingGateway:
-    async def fetch_rows(self, session, sql, max_rows):
+    """The SourceQuery port (either variant) failing to read a sample."""
+
+    async def sample_rows(self, session, table, schema=None, limit=5, catalog=None):
         raise DataFabricUnavailableError("offline")
 
 

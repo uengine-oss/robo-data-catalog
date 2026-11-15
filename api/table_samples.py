@@ -19,6 +19,7 @@ from integrations.data_fabric import (
     DataFabricDatasourceNotFoundError,
     DataFabricQueryGateway,
     DataFabricGatewayError,
+    source_query,
 )
 from graph.database import CatalogGraphDatabase
 from shared.config.settings import CATALOG_SETTINGS
@@ -76,10 +77,7 @@ async def get_table_sample_context(body: SampleContextRequest):
     try:
         sample_context_builder = TableSampleContextBuilder(
             neo4j_client=neo4j,
-            db_client=DataFabricQueryGateway(
-                base_url=CATALOG_SETTINGS.metadata_enrichment.data_fabric_url,
-                datasource=body.datasource,
-            ),
+            db_client=source_query(body.datasource),
             concurrency=CATALOG_SETTINGS.metadata_enrichment.fk_concurrency,
         )
         result = await sample_context_builder.fetch(
@@ -124,10 +122,7 @@ async def discover_datasource_tables(
     )
     try:
         service = TableDiscoveryService(
-            db_client=DataFabricQueryGateway(
-                base_url=CATALOG_SETTINGS.metadata_enrichment.data_fabric_url,
-                datasource=datasource,
-            ),
+            db_client=source_query(datasource),
             snapshots=_DISCOVERY_SNAPSHOTS,
             concurrency=CATALOG_SETTINGS.metadata_enrichment.fk_concurrency,
         )
