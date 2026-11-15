@@ -1627,5 +1627,280 @@ class TinyTableTests(unittest.TestCase):
         db.tables["web.siteprofiles"]["rows"][0]["displayname"] = "Other"  # another row: not a copy
         self.assertEqual(run(db)["tables"]["web.siteprofiles"]["kind"], "table")
 
+def with_kinds(catalog, kinds):
+    for t in catalog:
+        if t["table"] in kinds:
+            t["kind"] = kinds[t["table"]]
+    return catalog
+
+
+class BaseTableNotArchiveTests(unittest.TestCase):
+    """A table whose name ends in 'logs' is not the archive of a view (or a table) made from it."""
+
+    @staticmethod
+    def db():
+        db = FakeDB()
+        cols = [("id", "integer", False), ("level", "integer", False), ("message", "text", False),
+                ("source", "text", False)]
+        db.add("app.event_logs", cols, [(i, i % 4 + 1, f"step {i} done", ["api", "batch"][i % 2])
+                                        for i in range(1, 61)])
+        db.add("app.event_logs_today", cols, [])        # a filtered view over it, no rows right now
+        db.add("app.event_logs_hour", cols, [])
+        db.add("app.event_logs_attrs", [("id", "integer", False), ("log_id", "integer", False),
+                                        ("attr_value", "text", False)],
+               [(i, (i * 3) % 20 + 5, f"v{i}") for i in range(1, 41)])
+        return db
+
+    def check(self, res):
+        t = res["tables"]
+        self.assertEqual(t["app.event_logs"]["kind"], "table")
+        self.assertIsNone(t["app.event_logs"]["archive_of"])
+        self.assertFalse(rejections(res, "app.event_logs", None, "archive_of"))
+        r = rel(res, "app.event_logs_attrs", "log_id")
+        self.assertEqual((r["parent_table"], r["parent_column"]), ("app.event_logs", "id"))
+
+    def test_with_the_catalog_kind(self):
+        db = self.db()
+        res = infer(with_kinds(db.catalog(), {"app.event_logs_today": "view", "app.event_logs_hour": "view",
+                                              "app.event_logs": "table", "app.event_logs_attrs": "table"}),
+                    db.stats(), db.overlap)
+        self.check(res)
+        self.assertEqual((res["tables"]["app.event_logs_today"]["kind"],
+                          res["tables"]["app.event_logs_today"]["view_of"]), ("view", "app.event_logs"))
+
+    def test_without_kinds(self):
+        db = self.db()
+        self.check(run(db))
+
+    def test_a_real_archive_still_is_one(self):
+        db = self.db()
+        db.add("app.payments", [("payment_id", "integer", False), ("amount_text", "text", False),
+                                ("payer", "text", False)], [(i, f"{i}.00", f"P{i}") for i in range(1, 21)])
+        db.add("app.payments_archive", [("payment_id", "integer", False), ("amount_text", "text", False),
+                                        ("payer", "text", False)], [(i, f"{i}.00", f"P{i}") for i in range(21, 41)])
+        res = run(db)
+        self.assertEqual((res["tables"]["app.payments_archive"]["kind"],
+                          res["tables"]["app.payments_archive"]["archive_of"]), ("archive", "app.payments"))
+        self.check(res)
+
+
+class NameIdentifierTests(unittest.TestCase):
+    """2. a '...name' column holding identifiers: login.username -> accounts.userid."""
+
+    @staticmethod
+    def db():
+        db = FakeDB()
+        users = [f"u{i:02d}x" for i in range(1, 13)]
+        db.add("club.accounts", [("userid", "character varying(20)", False), ("email", "text", False),
+                                 ("firstname", "text", False)],
+               [(u, f"{u}@example.org", ["ANN", "BOB"][i % 2]) for i, u in enumerate(users)])
+        db.add("club.prefs", [("userid", "character varying(20)", False), ("theme", "text", False)],
+               [(u, ["dark", "light"][i % 2]) for i, u in enumerate(users)])
+        db.add("club.logins", [("username", "character varying(20)", False), ("secret", "text", False)],
+               [(u, f"pw-{i * 7919 % 1000}-{i}") for i, u in enumerate(users)])
+        db.add("club.products", [("product_code", "character varying(10)", False), ("product_name", "text", False)],
+               [(f"P{i:03d}", f"Widget {i}") for i in range(1, 21)])
+        db.add("club.lines", [("line_id", "integer", False), ("product_name", "text", False),
+                              ("first_name", "text", False)],
+               [(i, f"Widget {i % 20 + 1}", ["ANN", "BOB", "CY"][i % 3]) for i in range(1, 41)])
+        # unique code-like names that are not the product codes: checked, and refused
+        db.add("club.labels", [("label_id", "integer", False), ("product_name", "character varying(10)", False)],
+               [(i, f"Q{i:03d}") for i in range(1, 21)])
+        return db
+
+    def test_username_points_at_the_root_key(self):
+        res = run(self.db())
+        r = rel(res, "club.logins", "username")
+        self.assertEqual((r["parent_table"], r["parent_column"], r["evidence"]["name_rule"]),
+                         ("club.accounts", "userid", "name_key"))
+        self.assertEqual(r["cardinality"], "1:1")
+        self.assertEqual(r["evidence"]["ratio"], 1.0)
+        # prefs.userid is itself a reference to accounts.userid: it gives way, not a tie
+        why = rejections(res, "club.logins", "username", "weaker_than")
+        self.assertEqual([x["parent_table"] for x in why], ["club.prefs"])
+        self.assertFalse(rejections(res, "club.logins", "username", "ambiguous"))
+
+    def test_value_names_stay_out(self):
+        res = run(self.db())
+        for col in ("product_name", "first_name"):
+            self.assertIsNone(rel(res, "club.lines", col), col)
+        self.assertIsNone(rel(res, "club.accounts", "firstname"))
+        self.assertIsNone(rel(res, "club.logins", "secret"))
+        # names, not identifiers (not unique, not codes): a value as before
+        self.assertTrue(rejections(res, "club.lines", "product_name", "trap_name"))
+        # identifiers by their values, named after the product key, but not the product codes: refused
+        self.assertIsNone(rel(res, "club.labels", "product_name"))
+        why = rejections(res, "club.labels", "product_name", "low_overlap")
+        self.assertEqual([(x["parent_table"], x["parent_column"]) for x in why], [("club.products", "product_code")])
+
+    def test_without_a_name_link_it_is_a_value(self):
+        db = self.db()
+        db.tables["club.logins"]["columns"][0] = ("nickname", "character varying(20)", False)
+        db.tables["club.logins"]["rows"] = [{"nickname": r["username"], "secret": r["secret"]}
+                                           for r in db.tables["club.logins"]["rows"]]
+        res = run(db)
+        self.assertIsNone(rel(res, "club.logins", "nickname"))
+
+
+def depot_db():
+    """A TPC-C-like schema: every column carries its table's short prefix, and most tables are keyed
+    by several columns (a site's zones, a zone's shelves, a site's stock of items)."""
+    db = FakeDB()
+    db.add("wh.site", [("s_id", "integer", False), ("s_name", "text", False), ("s_city", "text", False)],
+           [(s, f"Site {s}", ["North", "South"][s % 2]) for s in range(1, 5)])
+    db.add("wh.item", [("i_id", "integer", False), ("i_name", "text", False), ("i_price", "numeric(8,2)", False)],
+           [(i, f"Item {i}", f"{i}.50") for i in range(1, 31)])
+    db.add("wh.zone", [("z_s_id", "integer", False), ("z_id", "integer", False), ("z_name", "text", False)],
+           [(s, z, f"Zone {s}-{z}") for s in range(1, 5) for z in range(1, 6)])
+    db.add("wh.shelf", [("sh_s_id", "integer", False), ("sh_z_id", "integer", False), ("sh_id", "integer", False),
+                        ("sh_label", "text", False)],
+           [(s, z, h, f"S{s}Z{z}H{h}") for s in range(1, 5) for z in range(1, 6) for h in range(1, 4)])
+    db.add("wh.stock", [("st_s_id", "integer", False), ("st_i_id", "integer", False), ("st_qty", "integer", False)],
+           [(s, i, (s * i) % 17) for s in range(1, 5) for i in range(1, 31)])
+    rows = []
+    for k in range(150):
+        s, z, h = k % 4 + 1, (k // 4) % 5 + 1, (k // 20) % 3 + 1
+        rows.append((s, z, h, k, (k * 7) % 30 + 1, (k * 3) % 4 + 1, k % 9 + 1))
+    db.add("wh.pick_task", [("pt_s_id", "integer", False), ("pt_z_id", "integer", False),
+                            ("pt_sh_id", "integer", False), ("pt_number", "integer", False),
+                            ("pt_i_id", "integer", False), ("pt_src_s_id", "integer", False),
+                            ("pt_qty", "integer", False)], rows)
+    return db
+
+
+def comps(res, which="composites"):
+    return sorted((c["child_table"], tuple(c["child_columns"]), c["parent_table"], tuple(c["parent_columns"]))
+                  for c in res[which])
+
+
+class CompositeTests(unittest.TestCase):
+    """3. references made of 2-3 columns, in `composites` (never in `relationships`)."""
+
+    EXPECTED = [
+        ("wh.pick_task", ("pt_s_id", "pt_z_id", "pt_sh_id"), "wh.shelf", ("sh_s_id", "sh_z_id", "sh_id")),
+        ("wh.pick_task", ("pt_src_s_id", "pt_i_id"), "wh.stock", ("st_s_id", "st_i_id")),
+        ("wh.shelf", ("sh_s_id", "sh_z_id"), "wh.zone", ("z_s_id", "z_id")),
+    ]
+
+    def test_composites_from_names_and_counts(self):
+        db = depot_db()
+        res = run(db)
+        self.assertEqual(comps(res), self.EXPECTED)
+        self.assertEqual(res["composite_review"], [])
+        c = next(c for c in res["composites"] if c["parent_table"] == "wh.shelf")
+        ev = c["evidence"]
+        self.assertEqual(set(ev), {"name_rule", "name_score", "per_column", "ratio", "parent_key", "tuple_checked",
+                                   "unverified", "detail"})
+        self.assertEqual([(p["child_column"], p["parent_column"], p["ratio"]) for p in ev["per_column"]],
+                         [("pt_s_id", "sh_s_id", 1.0), ("pt_z_id", "sh_z_id", 1.0), ("pt_sh_id", "sh_id", 1.0)])
+        self.assertEqual((ev["ratio"], ev["parent_key"], ev["tuple_checked"], ev["unverified"]),
+                         (1.0, "inferred", False, False))
+        self.assertEqual(c["cardinality"], "N:1")
+        self.assertTrue(0.5 < c["confidence"] < 1.0)
+        for p in ev["per_column"]:
+            self.assertEqual(set(p), {"child_column", "parent_column", "ratio", "matched", "sampled", "name_rule"})
+
+    def test_role_column_takes_the_place_of_one_already_used(self):
+        # pt_s_id is the site of the pick's shelf; pt_src_s_id (a role in front of s_id) is the stock's site
+        res = run(depot_db())
+        c = next(c for c in res["composites"] if c["parent_table"] == "wh.stock")
+        self.assertEqual(c["evidence"]["name_rule"], "composite:role")
+        self.assertEqual([p["name_rule"] for p in c["evidence"]["per_column"]], ["role", "prefix"])
+
+    def test_implied_reference_left_out(self):
+        # pick_task.(pt_s_id, pt_z_id) -> zone follows from pick_task -> shelf and shelf -> zone
+        res = run(depot_db())
+        self.assertFalse([c for c in res["composites"] + res["composite_review"]
+                          if c["child_table"] == "wh.pick_task" and c["parent_table"] == "wh.zone"])
+        self.assertTrue(any("implied" in n for n in res["notes"]))
+
+    def test_single_links_kept_and_parts_not_suggested_alone(self):
+        res = run(depot_db())
+        for ct, cc, pt in (("wh.stock", "st_i_id", "wh.item"), ("wh.pick_task", "pt_i_id", "wh.item"),
+                           ("wh.zone", "z_s_id", "wh.site"), ("wh.stock", "st_s_id", "wh.site")):
+            self.assertEqual(rel(res, ct, cc)["parent_table"], pt, cc)
+        for r in res["relationships"] + res["unverified"]:
+            self.assertNotEqual((r["child_table"], r["child_column"]), ("wh.pick_task", "pt_sh_id"))
+            self.assertNotIn(r["child_column"], ("z_id", "sh_id"))  # a table's own key part points nowhere
+        self.assertTrue(rejections(res, "wh.pick_task", "pt_sh_id", "composite_part"))
+
+    def test_declared_keys(self):
+        db = depot_db()
+        cat = db.catalog()
+        for t in cat:
+            if t["table"] == "wh.zone":
+                for c in t["columns"]:
+                    c["key"] = c["name"] in ("z_s_id", "z_id")
+        res = infer(cat, db.stats(), db.overlap)
+        c = next(c for c in res["composites"] if c["parent_table"] == "wh.zone")
+        self.assertEqual(c["evidence"]["parent_key"], "declared")
+        undeclared = next(c for c in run(depot_db())["composites"] if c["parent_table"] == "wh.zone")
+        self.assertGreater(c["confidence"], undeclared["confidence"])
+
+    def test_optional_tuple_check(self):
+        db = depot_db()
+        seen = []
+
+        def tuple_overlap(ct, ccs, pt, pcs):
+            seen.append((ct, tuple(ccs), pt, tuple(pcs)))
+            if pt == "wh.stock":
+                return {"sampled": 50, "matched": 50, "ratio": 1.0, "parent_unique": False}
+            return {"sampled": 50, "matched": 50, "ratio": 1.0, "parent_unique": True}
+
+        res = infer(db.catalog(), db.stats(), db.overlap, overlap_tuple=tuple_overlap)
+        self.assertEqual([x[2] for x in comps(res)], ["wh.shelf", "wh.zone"])  # stock's tuples are not unique
+        for c in res["composites"]:
+            self.assertTrue(c["evidence"]["tuple_checked"])
+            self.assertEqual(c["evidence"]["tuple"]["ratio"], 1.0)
+        self.assertEqual(len(seen), 3)
+        direct = run(depot_db())
+        self.assertEqual(res["checks"], direct["checks"] + 3)
+        # also as an attribute of the overlap callable
+        db2 = depot_db()
+
+        def ov(*a):
+            return db2.overlap(*a)
+        ov.tuple = tuple_overlap
+        self.assertEqual(comps(infer(db2.catalog(), db2.stats(), ov)), comps(res))
+
+    def test_batched_and_deterministic(self):
+        db = depot_db()
+        a = run(db)
+        db2 = depot_db()
+        b = infer(db2.catalog(), db2.stats(), db2.overlap,
+                  overlap_many=lambda pairs: [db2.overlap(*p) for p in pairs])
+        self.assertEqual(a["composites"], b["composites"])
+        self.assertEqual(a["composites"], run(depot_db())["composites"])
+
+    def test_history_table_and_own_key_are_not_composite_parents(self):
+        db = depot_db()
+        # a history of the zones: its identity holds a time, so its id columns are not its key
+        db.add("wh.zone_history", [("zh_s_id", "integer", False), ("zh_id", "integer", False),
+                                   ("zh_from", "date", False)],
+               [(s, z, "2025-01-01") for s in range(1, 5) for z in range(1, 6)])
+        db.add("wh.zone_note", [("zn_note_id", "integer", False), ("zn_s_id", "integer", False),
+                                ("zn_id", "integer", False)],
+               [(k, k % 4 + 1, k % 5 + 1) for k in range(1, 41)])
+        res = run(db)
+        self.assertFalse([c for c in res["composites"] if c["parent_table"] == "wh.zone_history"])
+        # a site keyed by its own column never points at the zones by (s_id, ...) — it is their parent
+        db.add("wh.site_head", [("sx_s_id", "integer", False), ("sx_z_id", "integer", False),
+                                ("sx_name", "text", False)],
+               [(s, s, f"Head {s}") for s in range(1, 5)])
+        res = run(db)
+        self.assertFalse([c for c in res["composites"] if c["child_table"] == "wh.site_head"])
+
+    def test_no_composite_without_a_plausible_key(self):
+        db = depot_db()
+        # zone with a repeated (site, zone) pair: a value seen more often than the other column can tell apart
+        db.tables["wh.zone"]["rows"] += [{"z_s_id": 1, "z_id": 1, "z_name": "dup"}] * 6
+        res = run(db)
+        self.assertFalse([c for c in res["composites"] if c["parent_table"] == "wh.zone"])
+
+    def test_output_keys(self):
+        res = run(erp_db())
+        self.assertEqual((res["composites"], res["composite_review"]), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

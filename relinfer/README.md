@@ -11,27 +11,29 @@ Ontological Studio 데스크톱은 이 폴더를 고정한 커밋에서 그대�
 | `fabric.py` | 어댑터: Ontological 패브릭 문장(`SHOW COLUMN STATS` · `SHOW VALUE OVERLAP`)을 Bolt 로 보내 잰다. 기본 경로 |
 | `suggest.py` | `fabric.py` 의 명령 입구 — stdin 요청 JSON → stdout 결과 JSON (Studio 데스크톱 브리지가 실행) |
 | `sql.py` | 어댑터: 같은 측정을 일반 SQL 로, 질의 함수 하나(`query(datasource, sql)`)를 통해. 엔진이 없는 곳(robo-data-fabric) 용 |
-| `test_relinfer.py` | 코어와 fabric 어댑터 단위 시험 91개 |
+| `test_relinfer.py` | 코어와 fabric 어댑터 단위 시험 107개 |
 | `test_sql.py` | SQL 어댑터 시험(SQLite) — 같은 행이면 relinfer 를 바로 돌린 결과와 같다 |
-| `dev/score.py` | 개발용 픽스처로 선언된 FK 대비 맞은 비율·찾은 비율을 잰다(DB 없이) |
+| `dev/score.py` | 개발용 픽스처로 선언된 FK 대비 맞은 비율·찾은 비율을 잰다(DB 없이). `--fixtures DIR` 로 다른 폴더의 픽스처도 |
 | `dev/extract.py` | PostgreSQL 에서 픽스처를 만든다 |
 | `dev/fixtures/` | sample · chinook_lower · northwind · pagila · adventureworks (공개 예제 DB 의 측정값과 정답 FK) |
 
 ## 시험
 
 ```bash
-cd relinfer && python3 -m unittest            # 코어·fabric 91 + SQL 어댑터 9
-python3 relinfer/dev/score.py                 # all 143/139/122 — 맞은 87.8% · 찾은 85.3%
+cd relinfer && python3 -m unittest            # 코어·fabric 107 + SQL 어댑터 9
+python3 relinfer/dev/score.py                 # all 143/139/122 — 맞은 87.8% · 찾은 85.3% · comp 2[1]
 python3 relinfer/dev/score.py --mirror hard   # 사본 표가 섞여도 같은 수
+python3 relinfer/dev/score.py --with-kinds    # 뷰를 알려 주면 143/138/122 — 맞은 88.4%
 ```
 
 `dev/score.py` 는 기준 수치를 지켜야 한다: 다섯 픽스처 합 `declared 143 · suggested 139 · correct 122`,
 `precision 87.8% · recall 85.3%`(1.4.0 의 확인 못 한 후보 `unver 9[4]`), `--mirror hard` 에서도 같다. 바꾼 뒤 수가
-내려가면 그 변경은 되돌린다.
+내려가면 그 변경은 되돌린다. `comp n[k]` 은 1.5.0 의 복합 키 참조(`composites`) 수와 그중 정답의 복합 FK 와 같은 수로,
+위 수에는 들어가지 않는다(adventureworks 의 정답 복합 FK 1개를 찾고, 정답에 없는 1개를 더 낸다).
 
 Studio 데스크톱의 복사본(`resources/relinfer`)에는 `__init__.py` · `relinfer.py` · `fabric.py` · `suggest.py` ·
 `test_relinfer.py` · 이 README 만 있다(측정은 패브릭으로만 하므로 `sql.py` · `test_sql.py` · `dev/` 는 없다).
-그쪽에서는 `python3 -m unittest` 가 91개, 점수는 데스크톱의 `test/relinfer-score.py` 가 같은 수를 낸다.
+그쪽에서는 `python3 -m unittest` 가 107개, 점수는 데스크톱의 `test/relinfer-score.py` 가 같은 수를 낸다.
 
 ## 바꾸는 법
 
@@ -42,13 +44,15 @@ Studio 데스크톱의 복사본(`resources/relinfer`)에는 `__init__.py` · `r
 
 ## 어댑터 계약
 
-`relinfer.infer(tables, stats, overlap, llm=None, existing=(), options=None, overlap_many=None)`
+`relinfer.infer(tables, stats, overlap, llm=None, existing=(), options=None, overlap_many=None, overlap_tuple=None)`
 
 - `tables`: `[{"table": id, "columns": [{"name", "type", "nullable", "key"}], "kind"?}]`
 - `stats[id][column]`: 앞 N행의 `sampled · nulls · distinct · unique · top_values · samples`
 - `overlap(ct, cc, pt, pc)`: 자식 열의 비어 있지 않은 고유 값 최대 n개 중 부모 열에 있는 수
   (`sampled · matched · ratio · parent_unique`). `overlap_many(pairs)` 는 한 회차를 한꺼번에(나란히) 잰다.
+- `overlap_tuple(ct, [cc…], pt, [pc…])` 는 없어도 된다: 있으면 복합 키 참조를 튜플로도 잰다. 없으면 열마다 `overlap` 으로 잰다.
 
 두 어댑터 모두 같은 측정 정의(엔진의 source profiling)를 따르고, 결과는 같은 모양이다:
-`relationships · unverified · rejected · junctions · tables · already · checks · rounds · notes · options ·
-llm_used · workers · queries · timing · elapsed_ms`.
+`relationships · unverified · composites · composite_review · rejected · junctions · tables · already · checks ·
+rounds · notes · options · llm_used · workers · queries · timing · elapsed_ms`. `composites` 는 2~3열 참조라
+`relationships`(한 열짜리)와 따로 둔다. 모양은 `relinfer.py` 머리말.

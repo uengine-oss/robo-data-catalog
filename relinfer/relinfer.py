@@ -2,7 +2,8 @@
 
 Standard library only, one file, deterministic (no randomness, sorted output).
 
-    result = infer(tables, stats, overlap, llm=None, existing=(), options=None, overlap_many=None)
+    result = infer(tables, stats, overlap, llm=None, existing=(), options=None, overlap_many=None,
+                   overlap_tuple=None)
 
 The caller supplies the catalog (``tables``), per-column statistics computed from
 the first N rows of every table (``stats``), and an ``overlap`` callable that
@@ -10,7 +11,10 @@ measures how many distinct non-null child values exist in a parent column. This
 module decides which (child column -> parent key) pairs are worth checking, in
 what order, and which results to believe. ``overlap_many`` (or ``overlap.many``),
 when given, receives each round of checks as one list so the caller can measure
-them side by side; results do not depend on whether it is used.
+them side by side; results do not depend on whether it is used. ``overlap_tuple``
+(or ``overlap.tuple`` / ``overlap.overlap_tuple``), optional, measures several
+columns as tuples for composite references (step 10); without it they are checked
+column by column with ``overlap``.
 
 How the decision is made
 ------------------------
@@ -24,6 +28,11 @@ How the decision is made
    than ids or audit data) are a strict subset of another table's and it has no key
    of its own. Neither is a parent nor a child. A name that looks like a history
    table but whose columns differ (``territory_history`` with dates and ids) stays.
+   A table is never the archive (or subset view) of a relation made from it: one the
+   catalog calls a view, one named after it (its name and more words, so
+   ``logger_logs`` is not an archive of ``logger_logs_5_min``) or, when no table is
+   named after its stem, one with no rows over none but its columns (a filtered view
+   whose kind is not reported).
 0b. Mirrors, wherever they live (another schema, another datasource) and whatever
    the catalog says: two relations whose unique keys hold the same values both
    ways (measured, >= 0.98), most of whose columns are the same columns (by name,
@@ -55,7 +64,13 @@ How the decision is made
    are never children, and neither are names that describe a value rather than
    point at a row (``status``, ``type``, ``*_yn``, ``is_*``, ``*_count``,
    ``qty``, ``amount``, ``price``, ``created_*``, ``*_name`` and so on, see
-   ``TRAP_*``; run-together names such as ``orderqty`` too). Audit columns
+   ``TRAP_*``; run-together names such as ``orderqty`` too) — except a ``...name``
+   column that is an identifier (``name_key``): text, unique in its table (or its
+   declared key, or holding code-like values), whose name names what a text key of
+   another table names (``signon.username`` -> ``account.userid``: user + name, user +
+   id; or the key of a table called ``users``). It is checked only against those keys
+   and accepted only when every sampled value is in one (``first_name`` names no key;
+   ``product_name`` holding ``Widget`` is not in a key of codes). Audit columns
    (``created_by``, ``lastchangedby``, ``modifiedby`` ...) are rejected as
    ``audit_column`` unless ``include_audit`` is set. A row identifier every table
    carries (a row guid: an id-like name on 4+ tables, unique in each, no table
@@ -72,7 +87,11 @@ How the decision is made
    names and key column names (singular forms included) and the key suffixes,
    longest piece first from the end; what is left in front is a role prefix
    (``pickup`` + ``town`` + ``id``). A name that no dictionary word ends is left
-   as it was. Rules, best first:
+   as it was. A table whose every column (3+) starts with the same short prefix that
+   abbreviates its name (TPC-C style: ``ol_`` in ``order_line``, ``d_`` in
+   ``district``, ``i_`` in ``item``) has ``<prefix>_<suffix>`` named like its key
+   (``i_id``): a parent for the name rules below (``stock.s_i_id`` -> ``item.i_id``,
+   ``key_token``), never a value-only child. Rules, best first:
 
    ==================  =====  ===============================================
    rule                score  example (child -> parent)
@@ -87,6 +106,8 @@ How the decision is made
    self_role           0.75   orders.previous_order_id -> orders.order_id
    role_part           0.75*  tozoneid -> zones.zoneid, returnmailerid ->
                               mailer_types.mailer_type_id (full containment)
+   name_key            0.75*  signon.username -> account.userid (step 2; full
+                              containment)
    similar_stem        0.6    custmr_id -> customer.id (difflib >= 0.85)
    value_only          0.0    no usable name evidence
    code_values         0.0*   sku_code -> item.item_id ('I-PCB' codes; full
@@ -140,7 +161,9 @@ How the decision is made
    in it: a 1:1 extension table) loses to that table's key as ``extension_of``;
    two keys that are each a copy of the other are told apart by the base-table
    preference of 0b, so never both. Strong children keep the best name score,
-   then rule, then ratio (two ``role_part`` parents equally good: ``ambiguous``).
+   then rule, then ratio (two ``role_part`` / ``name_key`` parents equally good:
+   ``ambiguous`` — unless every other one is itself a suggested reference to one of
+   them, ``profile.userid`` -> ``account.userid``: then that one, the root, is kept).
    Value-only children ask the optional ``llm`` to choose among the verified
    candidates (with the dictionary cut of the names); without a (valid) answer, a
    clear winner by ratio is kept and near ties (within 0.05) are rejected as
@@ -170,6 +193,39 @@ How the decision is made
    such columns per run. ``tiny_table`` — a column of a table of three
    rows or fewer whose weak name (``role_part``, ``code_values``) holds its one
    value: a single value proves little.
+10. Composite references (2-3 columns), last, with what is left of ``max_checks``,
+   in ``composites`` — never in ``relationships``. Parent keys: 2-3 columns the
+   catalog marks ``key``; else, for a table no identifier-named column of its own
+   keys (unique in the sample) and not named like a history/log table, the smallest
+   set of its NOT NULL identifier columns that may be unique together — the stats
+   cannot test a tuple (``samples`` are each column's first distinct values, not
+   rows), so: as many value combinations as sampled rows, and no value repeated more
+   often than the other columns can tell its rows apart (``top_values``) — and that
+   either holds the column named like the table's key (``o_id`` in ``orders`` with the
+   ``o_`` prefix, ``order_no`` in ``orders``) or is every identifier column of the
+   table, each named after another table's key (``stock(s_w_id, s_i_id)``). Child
+   columns align by name, one per key column: 3 ``full`` — the parent column's name,
+   or a name for the parent table's key (``ol_o_id``/``order_id`` -> ``orders.o_id``,
+   ``h_c_w_id`` -> ``customer.c_w_id``); 2 ``prefix`` — the same name once each
+   table's column prefix is off (``ol_w_id`` -> ``o_w_id``); 1 ``role`` — that name
+   with a role in front (``ol_supply_w_id`` -> ``s_w_id``). Never a column that keys
+   the child table on its own (the "parent" would be its detail). Longer references
+   first: one whose best-named columns are all part of a longer accepted reference of
+   the same table is implied by it and left out (``order_line.(ol_w_id, ol_d_id)`` ->
+   ``district`` beside ``order_line.(ol_w_id, ol_d_id, ol_o_id)`` -> ``orders``); and
+   a column already part of a longer one gives way to another that fits the same key
+   column (``ol_supply_w_id`` rather than ``ol_w_id`` for ``stock``). The same child
+   columns keep the parent whose names fit best. Each pair of aligned columns is
+   measured with ``overlap`` like a single link (ratio >= ``min_ratio``, enough
+   matches; the parent column is not unique on its own, as expected) and, when the
+   caller gives ``overlap_tuple``, the tuples too (their ratio, and the parent's
+   tuples unique). Equally good parents (``ambiguous``), only role names
+   (``weak_name``) or a parent of three rows or fewer (``tiny_table``) go to
+   ``composite_review``. Two relations referencing each other by the same columns: the
+   base table of 0b is the parent. A single-column link that is only a part of an
+   accepted composite — to the same parent table, or with weak name evidence (values, a
+   role) — is not suggested on its own (``composite_part``); a strongly named link to a
+   single-column key stays (``order_line.ol_i_id`` -> ``item.i_id``).
 
 Confidence
 ----------
@@ -181,11 +237,15 @@ Confidence
     a sparse column (< 10% of the sampled rows hold a value): confidence x 0.9
     unverified: 0.3 * (0.5 + 0.5 * name_score)
     for a reviewer (evidence.review): 0.25, or 0.2 when other parents fit too
+    composite: (0.5 + 0.5 * name_score) * min ratio * support(most values of a column)
+               * (1.0 when the parent key is declared or the tuples were checked, else 0.9)
+               name_score 1.0 when no column fits only by a role, else 0.75
 
 Output
 ------
 ``relationships`` (every one measured), ``unverified`` (the same shape, not
-measured), ``junctions``, ``rejected``, ``checks``, ``rounds``, ``notes`` and
+measured), ``composites`` and ``composite_review`` (below), ``junctions``,
+``rejected``, ``checks``, ``rounds``, ``notes`` and
 ``tables``: one entry per catalog table, ``{"kind": "table"|"archive"|"view",
 "archive_of", "view_of", "extension_of", "junction", "name_parts", "mirror",
 "key_candidates"}`` (the ``*_of`` values are a table name or ``None``; a view whose
@@ -200,13 +260,31 @@ reason code) and, when other parents fit too, ``alternatives``. A declared key i
 always among ``key_candidates`` (first), whatever its type; a table with a single
 row offers the column named like its key, else its key-suffixed columns.
 
+``composites`` (accepted) and ``composite_review`` (for a reviewer), one entry per
+reference, columns aligned pairwise (child column i -> parent column i, in the
+parent key's column order)::
+
+    {"child_table", "child_columns": [...], "parent_table", "parent_columns": [...],
+     "cardinality": "N:1" | "1:1" (the child columns are the child table's own key),
+     "confidence", "suggested_name",
+     "evidence": {"name_rule": "composite:full" | "composite:prefix" | "composite:role"
+                               (the weakest column), "name_score",
+                  "per_column": [{"child_column", "parent_column", "ratio", "matched",
+                                  "sampled", "name_rule": "full" | "prefix" | "role"}],
+                  "ratio" (the smallest), "parent_key": "declared" | "inferred",
+                  "tuple_checked", "tuple"? ({"sampled", "matched", "ratio",
+                  "parent_unique"} when overlap_tuple measured it), "unverified": false,
+                  "detail", and in composite_review "review" ("ambiguous", "weak_name",
+                  "tiny_table") and "alternatives"?}}
+
 Rejection reason codes
 ----------------------
 ``trap_name``, ``audit_column``, ``generic_name``, ``low_cardinality``,
 ``value_only_low_distinct``, ``value_only_serial``, ``parent_not_unique``, ``no_values``,
 ``low_overlap``, ``too_few_matches``, ``overlap_error``, ``budget``,
 ``weaker_than``, ``extension_of``, ``ambiguous``, ``llm_declined``,
-``reverse_of``, and per table ``archive_of``, ``view_of``.
+``reverse_of``, ``composite_part`` (a part of an accepted composite reference, step
+10), and per table ``archive_of``, ``view_of``.
 Column-level rejections (the column was never paired with any parent) carry
 ``parent_table`` and ``parent_column`` set to ``None``. Table-level rejections
 (``archive_of``, ``view_of``) carry ``child_column: None`` and the source table,
@@ -220,7 +298,7 @@ import json
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 __all__ = ["infer", "DEFAULT_OPTIONS", "check_options", "type_family", "name_tokens", "suggest_name"]
 
 DEFAULT_OPTIONS: Dict[str, Any] = {
@@ -262,6 +340,10 @@ AMBIGUOUS_MAX = 20       # ... and at most this many such columns per run (the r
 SERIAL_SLACK = 1.25      # a dense serial key: its first values span at most this much more than their count
 MEASURE_MIN = 1000       # integers that read like a measure reach at least this ...
 MEASURE_SPREAD = 10      # ... and span at least this factor between the smallest and the largest
+COMPOSITE_MIN = 2        # a composite reference is made of 2 ...
+COMPOSITE_MAX = 3        # ... to 3 columns
+COMPOSITE_SCAN_MAX = 12  # a table with more identifier columns than this is not searched for an undeclared composite key
+COMPOSITE_INFERRED = 0.9 # confidence of a composite reference whose parent key is inferred and whose tuples were not checked
 
 KEY_SUFFIXES = frozenset({"id", "no", "code", "cd", "key", "seq", "num"})
 _KEY_SUFFIXES_LONGEST = tuple(sorted(KEY_SUFFIXES, key=lambda s: (-len(s), s)))
@@ -311,7 +393,7 @@ ABBREVIATIONS: Dict[str, Tuple[str, ...]] = {
 _RULE_RANK = {
     "table_key": 10.0, "table_suffix": 9.0, "same_key": 8.0, "self_parent": 7.0,
     "table_token_tail": 6.0, "table_token": 5.0, "key_token": 4.0, "self_role": 3.0,
-    "similar_stem": 2.0, "role_part": 1.0, "value_only": 0.0, "code_values": 0.0,
+    "similar_stem": 2.0, "role_part": 1.0, "name_key": 1.0, "value_only": 0.0, "code_values": 0.0,
 }
 
 # Words that end the name of a measure (how much, how many, how long), not of an identifier:
@@ -760,7 +842,7 @@ class _Col:
         "samples", "known", "sing", "canon", "exp", "table_canon", "table_exp",
         "long_text", "parent_ok", "pos", "lname", "ltable", "shapes", "known_shapes", "keylike",
         "keyname", "idlike", "parts", "role", "audit", "nullable", "rows", "nulls", "provisional",
-        "tiny",
+        "tiny", "prefix", "local", "ownname",
     )
 
     @property
@@ -862,6 +944,14 @@ def _prepare(tables: Sequence[Dict[str, Any]], stats: Dict[str, Any], notes: Lis
             else:
                 col.parent_ok = False
             rows.append(col)
+        # Every column carries the table's short prefix (``ol_`` in order_line, ``d_`` in district):
+        # names are compared without it, and ``<prefix>_id`` is named like the table's key.
+        prefix = _column_prefix(tid, rows)
+        for c in rows:
+            c.prefix = prefix
+            cut = bool(prefix) and len(c.canon) > 1 and c.canon[0] == _canon(prefix)
+            c.local = c.canon[1:] if cut else c.canon
+            c.ownname = cut and len(c.local) == 1 and c.local[0] in _KEY_CANON
         # No column is named like this table's key: the only unique column that ends in a key
         # suffix is its key (member.partyid). Integer keys first, then text, then uuid.
         if not any(c.keylike for c in rows):
@@ -914,6 +1004,23 @@ def _find(seq: Tuple[str, ...], sub: Tuple[str, ...]) -> List[int]:
     if not m or m > n:
         return []
     return [i for i in range(n - m + 1) if seq[i:i + m] == sub]
+
+
+def _column_prefix(table: str, rows: Sequence["_Col"]) -> Optional[str]:
+    """The short prefix every column of a table carries, TPC-C style (``ol_number``, ``ol_w_id`` in
+    ``order_line``; ``d_id`` in ``district``): the first word of every column name (3+ columns, each
+    with more after it), of 1-3 letters, that is the table name's initials or its first letters."""
+    raws = [_raw_tokens(c.name) for c in rows]
+    if len(raws) < 3 or any(len(r) < 2 for r in raws):
+        return None
+    first = {r[0] for r in raws}
+    if len(first) != 1:
+        return None
+    p = next(iter(first))
+    words = [w for w in _table_raw(table) if w.isalpha()]
+    if not (p.isalpha() and len(p) <= 3) or not words:
+        return None
+    return p if p == "".join(w[0] for w in words) or words[0].startswith(p) else None
 
 
 def _looks_like_own_key(col: "_Col") -> bool:
@@ -1001,11 +1108,12 @@ def _strong_evidence(child: _Col, parent: _Col):
             return STRONG_NAME, "self_role", _RULE_RANK["self_role"]
         return None
     ks = _key_suffix(child)
-    r = _rules(child.canon, parent.table_canon, parent.canon, ks, parent.keylike, parent.idlike)
+    keylike = parent.keylike or parent.ownname
+    r = _rules(child.canon, parent.table_canon, parent.canon, ks, keylike, parent.idlike)
     if r:
         return r
     if (child.exp, parent.table_exp, parent.exp) != (child.canon, parent.table_canon, parent.canon):
-        r = _rules(child.exp, parent.table_exp, parent.exp, ks, parent.keylike, parent.idlike)
+        r = _rules(child.exp, parent.table_exp, parent.exp, ks, keylike, parent.idlike)
         if r:
             return STRONG_NAME, "abbrev:" + r[1], r[2] - 0.5
     return None
@@ -1351,6 +1459,21 @@ def _table_roles(meta: Dict[str, Dict[str, Any]], by_table: Dict[str, List[_Col]
         x, y = colsets[a], colsets[b]
         return len(x & y) / max(len(x), len(y)) if x and y else 0.0
 
+    def kind_of(t: str) -> str:
+        return str((meta.get(t) or {}).get("kind") or "").strip().lower()
+
+    def said_view(t: str) -> bool:
+        return kind_of(t) in _VIEW_KINDS or (meta.get(t) or {}).get("view") is True
+
+    traw = {t: _table_raw(t) for t in names}
+
+    def named_after(b: str, t: str) -> bool:
+        """``b`` is named ``t`` and more words (``logger_logs_5_min`` after ``logger_logs``): made from t."""
+        return len(traw[b]) > len(traw[t]) and traw[b][:len(traw[t])] == traw[t]
+
+    def hollow(t: str) -> bool:
+        return bool(by_table[t]) and all(c.rows == 0 for c in by_table[t])
+
     roles: Dict[str, Dict[str, Any]] = {}
     stems = {t: _archive_stem(t) for t in names}
     for t in names:
@@ -1361,9 +1484,14 @@ def _table_roles(meta: Dict[str, Dict[str, Any]], by_table: Dict[str, List[_Col]
         if named:
             pool = named
         elif separated:  # orders_hist next to a differently named table with the same columns
-            pool = [b for b in names if b != t and ds(b) == ds(t) and stems[b] is None]
+            # ... but never a relation made from this one: one named after it (its name and more words),
+            # or one with no rows over none but its columns (a filtered view whose kind is not reported)
+            pool = [b for b in names if b != t and ds(b) == ds(t) and stems[b] is None and not named_after(b, t)
+                    and not (hollow(b) and not hollow(t) and colsets[b] <= colsets[t])]
         else:
             continue
+        # an archive holds rows of a table, never of a view: a table is not the archive of a view of it
+        pool = [b for b in pool if not said_view(b)]
         ranked = sorted(pool, key=lambda b: (-share(t, b), ds(b) != ds(t), b))
         if ranked and share(t, ranked[0]) >= COPY_COLUMNS_MIN:
             b = ranked[0]
@@ -1371,14 +1499,11 @@ def _table_roles(meta: Dict[str, Dict[str, Any]], by_table: Dict[str, List[_Col]
                         "detail": f"an archive/history copy of {b}: named after it and "
                                   f"{round(100 * share(t, b))}% of the columns are the same"}
 
-    def kind_of(t: str) -> str:
-        return str((meta.get(t) or {}).get("kind") or "").strip().lower()
-
     told = []
     for t in names:
         if t in roles:
             continue
-        if kind_of(t) in _VIEW_KINDS or (meta.get(t) or {}).get("view") is True:
+        if said_view(t):
             roles[t] = {"kind": "view", "of": None, "detail": "the catalog says this is a view"}
             told.append(t)
             continue
@@ -1407,7 +1532,9 @@ def _table_roles(meta: Dict[str, Dict[str, Any]], by_table: Dict[str, List[_Col]
         if not any(c.family in ("text", "int", "float", "longtext") and not _key_suffix(c) and not c.audit
                    for c in by_table[t]):
             continue
-        sups = [b for b in names if b != t and b not in roles and colsets[t] < colsets[b]]
+        # ... but not of a relation made from it (a view, one named after it): that one reads from it
+        sups = [b for b in names if b != t and b not in roles and colsets[t] < colsets[b]
+                and not said_view(b) and not named_after(b, t)]
         if sups:
             b = min(sups, key=lambda x: (len(colsets[x]), x))
             roles[t] = {"kind": "view", "of": b,
@@ -1656,6 +1783,56 @@ class _PartIndex:
                 if whole or w not in self.shared:
                     out.setdefault(k, (n, p))
         return [out[k] for k in sorted(out)]
+
+
+def _name_stem(col: _Col) -> Optional[str]:
+    """``user_name`` / ``username`` -> ``user``: what a ``...name`` column names, run together and in
+    comparison form (3+ letters), or None when it is not a ``...name`` column."""
+    sing = [s for s in col.sing if s]
+    if len(sing) >= 2 and sing[-1] == "name":
+        words = sing[:-1]
+    elif len(sing) == 1 and sing[0].isalpha() and sing[0].endswith("name") and len(sing[0]) >= 7:
+        words = [sing[0][:-4]]
+    else:
+        return None
+    stem = "".join(_canon(w) for w in words)
+    return stem if stem.isalpha() and len(stem) >= DICT_WORD_MIN else None
+
+
+def _key_stem(col: _Col) -> Tuple[str, ...]:
+    """What a key column names, run together and in comparison form: ``user_id``/``userid`` -> user
+    (also by abbreviation, ``usr_id``), and the table's name when it is the table's key."""
+    out = []
+    if _key_suffix(col) and len(col.canon) >= 2:
+        out += ["".join(col.canon[:-1]), "".join(col.exp[:-1])]
+    else:
+        ss = _stem_and_suffix(col)
+        if ss:
+            out.append(_canon(ss[0]))
+    if col.key or col.keylike or col.ownname:
+        out += ["".join(col.table_canon), "".join(col.table_exp)]
+    return tuple(x for x in dict.fromkeys(out) if x)
+
+
+def _name_key_parents(child: _Col, compatible: Sequence[_Col]) -> List[_Col]:
+    """A ``...name`` column that is an identifier (``signon.username`` -> ``account.userid``): the
+    column is text, unique in its table (or its declared key, or holding code-like values such as
+    ``j2ee``/``ACID``), and what it names (``user``) is what a text key of another table names
+    (``userid``, ``user_code``, or the key of a table called ``users``). Real value columns stay out:
+    ``first_name`` names no key, and a name such as ``Widget`` is not in a key of codes, so the check
+    (every value must be in the key) fails. Only these parents are checked."""
+    stem = _name_stem(child)
+    if stem is None or child.family != "text" or child.long_text or (child.distinct or 0) < 2:
+        return []
+    if not (child.key or child.unique or _code_values(child)):
+        return []
+    out = []
+    for p in compatible:
+        if p.table == child.table or p.family != "text" or not (p.key or p.keylike or p.ownname or _id_suffixed(p)):
+            continue
+        if stem in _key_stem(p):
+            out.append(p)
+    return out
 
 
 def _code_child(col: _Col) -> bool:
@@ -2148,16 +2325,431 @@ def _find_mirrors(meta: Dict[str, Dict[str, Any]], by_table: Dict[str, List[_Col
 
 
 # --------------------------------------------------------------------------
+# Composite keys: references made of 2-3 columns
+# --------------------------------------------------------------------------
+
+_COMPOSITE_LABEL = {3: "full", 2: "prefix", 1: "role"}
+
+
+def _top_count(col: _Col) -> Optional[int]:
+    """How often the most common sampled value of the column occurs (None without top_values)."""
+    counts = [_as_int(item[1], 0) for item in (col.stats or {}).get("top_values") or []
+              if isinstance(item, (list, tuple)) and len(item) >= 2]
+    return max(counts) if counts else None
+
+
+def _product(xs: Iterable[int]) -> int:
+    out = 1
+    for x in xs:
+        out *= x
+    return out
+
+
+def _may_be_unique(cols: Sequence[_Col]) -> bool:
+    """Whether the stats leave room for these columns to be unique together (the samples are each
+    column's first distinct values, not rows, so a tuple cannot be tested): no nulls, as many value
+    combinations as sampled rows, and no value repeated more often than the other columns can tell
+    its rows apart (a value seen 7 times beside columns of 3 distinct values cannot be unique)."""
+    rows = max((c.rows or 0) for c in cols)
+    if rows <= 0 or any(c.nulls or not c.distinct for c in cols):
+        return False
+    if _product(c.distinct for c in cols) < rows:
+        return False
+    for c in cols:
+        top = _top_count(c)
+        if top is not None and top > _product(o.distinct for o in cols if o is not c):
+            return False
+    return True
+
+
+def _composite_keys(by_table: Dict[str, List[_Col]], live_tables: Sequence[str], row_ids: frozenset,
+                    parents: Sequence[_Col]) -> Dict[str, List[Tuple[Tuple[_Col, ...], bool]]]:
+    """Composite keys of 2-3 columns, per table: (columns in the table's order, declared). Declared:
+    the catalog marks 2-3 columns ``key``. Otherwise a table with no column of its own that keys it
+    (an identifier-named column unique in the sample) is keyed by the smallest set of its NOT NULL
+    identifier columns that may be unique together (``_may_be_unique``) and either holds the column
+    named like the table's key (``o_id`` in ``orders`` with ``o_`` on every column, ``order_no`` in
+    ``orders``) or is every identifier column of the table, each named after another table's key (a
+    table identified by its references: ``stock(s_w_id, s_i_id)``)."""
+    out: Dict[str, List[Tuple[Tuple[_Col, ...], bool]]] = {}
+    for t in sorted(live_tables):
+        rows = by_table.get(t) or []
+        if not rows or all(c.rows == 0 for c in rows):
+            continue
+        declared = [c for c in rows if c.key]
+        if declared:
+            if (COMPOSITE_MIN <= len(declared) <= COMPOSITE_MAX
+                    and all(c.family in CHILD_FAMILIES and not c.long_text for c in declared)):
+                out[t] = [(tuple(declared), True)]
+            continue
+        if any(c.family in CHILD_FAMILIES and not c.long_text and c.unique and (c.distinct or 0) >= 2
+               and c.lname not in row_ids and _identifier_name(c) for c in rows):
+            continue
+        if _archive_stem(t) is not None:
+            continue  # a history/log table: its rows are events, keyed by a time as well (not an identifier)
+        ids = [c for c in rows if c.family in CHILD_FAMILIES and not c.long_text and not c.audit
+               and c.lname not in row_ids and _identifier_name(c)]
+        usable = [c for c in ids if not c.nulls and c.distinct]
+        if len(usable) < COMPOSITE_MIN or len(usable) > COMPOSITE_SCAN_MAX:
+            continue
+        own = {id(c) for c in usable if c.keylike or c.ownname}
+        refs: Dict[int, bool] = {}
+
+        def named_ref(c: _Col) -> bool:
+            if id(c) not in refs:
+                refs[id(c)] = any(p.table != c.table and _compatible(c.family, p.family)
+                                  and _strong_evidence(c, p) is not None for p in parents)
+            return refs[id(c)]
+
+        found: List[Tuple[_Col, ...]] = []
+        for n in range(COMPOSITE_MIN, COMPOSITE_MAX + 1):
+            for combo in _combinations(usable, n):
+                ids_ = {id(c) for c in combo}
+                if any({id(c) for c in k} <= ids_ for k in found):
+                    continue  # not the smallest: a part of it may key the table already
+                if not _may_be_unique(combo):
+                    continue
+                if any(id(c) in own for c in combo) or (len(combo) == len(ids) and all(named_ref(c) for c in combo)):
+                    found.append(combo)
+        if found:
+            out[t] = [(k, False) for k in found]
+    return out
+
+
+def _combinations(items: Sequence[Any], n: int) -> List[Tuple[Any, ...]]:
+    """itertools.combinations, in the items' order (kept here so the module has one import list)."""
+    if n == 0:
+        return [()]
+    out = []
+    for i, x in enumerate(items):
+        for rest in _combinations(items[i + 1:], n - 1):
+            out.append((x,) + rest)
+    return out
+
+
+def _composite_names(p: _Col) -> set:
+    """The names a reference to parent column ``p`` may carry in full: its own (when not generic) and,
+    for the column named like its table's key, ``<table>_<suffix>`` and ``<prefix>_<suffix>``."""
+    names = set()
+    if not _is_generic(p.canon):
+        names.add(p.canon)
+    if p.key or p.keylike or p.ownname:
+        suf = p.local[-1:] if p.local and p.local[-1] in _KEY_CANON else ()
+        if suf:
+            names |= {p.table_canon + suf, p.table_exp + suf}
+            if p.prefix:
+                names.add((_canon(p.prefix),) + suf)
+    return names
+
+
+def _composite_quality(c: _Col, p: _Col) -> int:
+    """How a child column's name fits a column of a parent's composite key: 3 — it is the parent
+    column's name, or names the parent table's key (``ol_o_id``/``order_id`` -> ``orders.o_id``); 2 —
+    the same name once each table's column prefix is off (``ol_w_id`` -> ``o_w_id``); 1 — that name with
+    a role in front (``ol_supply_w_id`` -> ``s_w_id``); 0 — no fit."""
+    names = _composite_names(p)
+    if c.local in names or c.canon in names:
+        return 3
+    lp = p.local
+    if lp != p.canon and not _is_generic(lp) and c.local == lp:
+        return 2
+    for n in sorted(names | ({lp} if not _is_generic(lp) else set())):
+        if len(c.local) > len(n) and c.local[-len(n):] == n and (len(n) >= 2 or len(n[0]) >= 3):
+            return 1
+    return 0
+
+
+class _Comp:
+    """One composite reference: child columns aligned with a parent's composite key."""
+    __slots__ = ("child", "parent", "key", "declared", "cols", "quality", "results", "tuple_res",
+                 "review", "alternatives", "detail", "best_cols")
+
+    def __init__(self, child: str, parent: str, key: Tuple[_Col, ...], declared: bool,
+                 cols: Tuple[_Col, ...], quality: Tuple[int, ...]) -> None:
+        self.child, self.parent, self.key, self.declared = child, parent, key, declared
+        self.cols, self.quality = cols, quality
+        self.results: List[Tuple[int, int, float]] = []
+        self.tuple_res: Optional[Dict[str, Any]] = None
+        self.review: Optional[str] = None
+        self.alternatives: List[str] = []
+        self.detail = ""
+        self.best_cols: frozenset = frozenset()
+
+    @property
+    def names(self) -> frozenset:
+        return frozenset(c.name for c in self.cols)
+
+    def pairs(self) -> List[Tuple[str, str, str, str]]:
+        return [(c.table, c.name, p.table, p.name) for c, p in zip(self.cols, self.key)]
+
+    def rank(self) -> Tuple:
+        return (-min(self.quality), -sum(self.quality), not self.declared, self.parent,
+                tuple(p.name for p in self.key))
+
+    def label(self) -> str:
+        return f"{self.parent}.({', '.join(p.name for p in self.key)})"
+
+
+def _composites(live_tables: Sequence[str], by_table: Dict[str, List[_Col]], row_ids: frozenset,
+                parents: Sequence[_Col], meter: _Meter, tuple_fn: Optional[Callable], opts: Dict[str, Any],
+                notes: List[str], prefer: "_Prefer") -> Tuple[List[_Comp], List[_Comp], Dict[str, List[Tuple[_Col, ...]]]]:
+    """Composite references (see the module docstring, step 10): (accepted, for a reviewer, keys)."""
+    keys = _composite_keys(by_table, live_tables, row_ids, parents)
+    if not keys:
+        return [], [], keys
+    min_ratio, min_matched = opts["min_ratio"], opts["min_matched"]
+    # child columns by every ending of their names (the name once the table's column prefix is off, and
+    # the full name), so that each parent key column finds the columns that may fit it without a scan
+    by_end: Dict[Tuple[str, ...], List[_Col]] = {}
+    for ct in sorted(live_tables):
+        crow = by_table.get(ct) or []
+        if not crow or all(c.rows == 0 for c in crow):
+            continue
+        single_key = sum(1 for x in crow if x.key) == 1
+        for c in crow:
+            # never a column that keys the child table on its own: the parent would hold several rows
+            # for each child row — a detail (a history) of the child, not its parent
+            if (c.family not in CHILD_FAMILIES or c.long_text or c.audit or c.lname in row_ids
+                    or (c.unique and (c.distinct or 0) >= 2) or (c.key and single_key)):
+                continue
+            ends = {c.local[i:] for i in range(len(c.local))} | {c.canon}
+            for e in ends:
+                by_end.setdefault(e, []).append(c)
+    cands: Dict[int, List[Tuple[_Comp, List[List[Tuple[int, _Col]]]]]] = {}
+    for pt in sorted(keys):
+        for key, declared in keys[pt]:
+            per_table: List[Dict[str, List[Tuple[int, _Col]]]] = []
+            for p in key:
+                near = {id(c): c for n in _composite_names(p) | ({p.local} if not _is_generic(p.local) else set())
+                        for c in by_end.get(n, ())}
+                fit: Dict[str, List[Tuple[int, _Col]]] = {}
+                for c in sorted(near.values(), key=lambda x: (x.table, x.pos)):
+                    if c.table == pt or not _compatible(c.family, p.family):
+                        continue
+                    q = _composite_quality(c, p)
+                    if q > 0:
+                        fit.setdefault(c.table, []).append((q, c))
+                per_table.append(fit)
+            tables_ = set(per_table[0]) if per_table else set()
+            for fit in per_table[1:]:
+                tables_ &= set(fit)
+            for ct in sorted(tables_):
+                fits = [sorted(fit[ct], key=lambda qc: (-qc[0], qc[1].pos))[:4] for fit in per_table]
+                best = _assign(fits, frozenset())
+                if best is None:
+                    continue
+                comp = _Comp(ct, pt, key, declared, best[0], best[1])
+                comp.best_cols = frozenset(c.name for c in best[0])
+                cands.setdefault(len(key), []).append((comp, fits))
+    accepted: List[_Comp] = []
+    review: List[_Comp] = []
+    taken: Dict[str, List[frozenset]] = {}   # child table -> column sets of accepted composites (longer first)
+    implied = failed = 0
+    for size in sorted(cands, reverse=True):
+        level: List[_Comp] = []
+        for comp, fits in cands[size]:
+            longer = [s for s in taken.get(comp.child, ()) if len(s) > size]
+            if any(comp.best_cols <= s for s in longer):
+                implied += 1  # its best fit is part of a longer reference of the same table: implied by it
+                continue
+            used = frozenset().union(*longer) if longer else frozenset()
+            got = _assign(fits, used)
+            if got is None:
+                continue
+            comp.cols, comp.quality = got
+            level.append(comp)
+        # the same child columns fit several parents: the best name wins; equally good ones go to a reviewer
+        by_cols: Dict[Tuple[str, frozenset], List[_Comp]] = {}
+        for comp in level:
+            by_cols.setdefault((comp.child, comp.names), []).append(comp)
+        level = []
+        for k in sorted(by_cols, key=lambda x: (x[0], sorted(x[1]))):
+            group = sorted(by_cols[k], key=lambda c: c.rank())
+            top = group[0]
+            tied = [c for c in group if c.rank()[:3] == top.rank()[:3]]
+            if len(tied) > 1:
+                top.review = "ambiguous"
+                top.alternatives = [c.label() for c in tied[1:]]
+            level.append(top)
+        pairs = [p for comp in level for p in comp.pairs()]
+        todo = [p for p in dict.fromkeys(pairs) if p not in meter.memo]
+        if len(todo) > meter.left():
+            notes.append(f"max_checks reached: {len(level)} composite reference(s) of {size} columns were not checked")
+            break
+        meter.run(todo)
+        passed: List[_Comp] = []
+        for comp in level:
+            ok = True
+            comp.results = []
+            for p in comp.pairs():
+                try:
+                    sampled, matched, ratio, _ = _reading(meter.memo[p])
+                except Exception:
+                    ok = False
+                    break
+                comp.results.append((sampled, matched, ratio))
+                need = min_matched if sampled >= min_matched else sampled
+                if sampled <= 0 or ratio < min_ratio or matched < need:
+                    ok = False
+            if ok and max(r[0] for r in comp.results) < 2:
+                ok = False  # one value per column: a single row proves nothing
+            if ok:
+                passed.append(comp)
+            else:
+                failed += 1
+        if tuple_fn is not None and passed:
+            want = [comp for comp in passed if ("tuple",) + tuple(comp.pairs()) not in meter.memo]
+            if len(want) > meter.left():
+                notes.append(f"max_checks reached: the tuples of {len(want)} composite reference(s) were not "
+                             "checked together (checked column by column)")
+            else:
+                meter.checks += len(want)
+                meter.rounds += 1 if want else 0
+                for comp in want:
+                    try:
+                        res = tuple_fn(comp.child, [c.name for c in comp.cols], comp.parent, [p.name for p in comp.key])
+                    except Exception as exc:  # optional: a failure leaves the per-column checks standing
+                        res = exc
+                    meter.memo[("tuple",) + tuple(comp.pairs())] = res
+            for comp in list(passed):
+                res = meter.memo.get(("tuple",) + tuple(comp.pairs()))
+                if res is None or isinstance(res, BaseException):
+                    continue
+                try:
+                    sampled, matched, ratio, pu = _reading(res)
+                except Exception:
+                    continue
+                comp.tuple_res = {"sampled": sampled, "matched": matched, "ratio": round(ratio, 4),
+                                  "parent_unique": pu}
+                if pu is False or (sampled > 0 and ratio < min_ratio):
+                    passed.remove(comp)
+                    failed += 1
+        for comp in passed:
+            if comp.review is None and max(comp.quality) < 2:
+                comp.review = "weak_name"
+            elif comp.review is None and max((c.rows or 0) for c in by_table[comp.parent]) <= TINY_ROWS:
+                comp.review = "tiny_table"
+            if comp.review:
+                review.append(comp)
+            else:
+                accepted.append(comp)
+                taken.setdefault(comp.child, []).append(comp.names)
+    # the same columns both ways (two relations keyed alike, each the other's copy): the base table is the parent
+    index = {(c.child, c.names, c.parent, frozenset(p.name for p in c.key)): c for c in accepted}
+    drop = set()
+    for c in sorted(accepted, key=lambda x: (x.child, x.parent)):
+        rev = index.get((c.parent, frozenset(p.name for p in c.key), c.child, c.names))
+        if rev is None or id(c) in drop or id(rev) in drop:
+            continue
+        base = prefer.base({c.child: c.cols[0], c.parent: c.key[0]})
+        drop.add(id(c) if c.child == base else id(rev))
+    accepted = [c for c in accepted if id(c) not in drop]
+    if implied or failed:
+        notes.append(f"composite references: {failed} failed their value checks, {implied} left out as implied by a "
+                     "longer reference of the same columns")
+    return accepted, review, {t: [k for k, _ in v] for t, v in keys.items()}
+
+
+def _assign(fits: List[List[Tuple[int, _Col]]], used: frozenset) -> Optional[Tuple[Tuple[_Col, ...], Tuple[int, ...]]]:
+    """The child columns for each parent key column, all different: the most not yet part of a longer
+    reference of the table (``used``), then the best names, then the earliest columns."""
+    best = None
+    best_key = None
+
+    def walk(i: int, picked: List[Tuple[int, _Col]]) -> None:
+        nonlocal best, best_key
+        if i == len(fits):
+            k = (-sum(1 for _, c in picked if c.name not in used), -sum(q for q, _ in picked),
+                 tuple(c.pos for _, c in picked))
+            if best_key is None or k < best_key:
+                best_key, best = k, list(picked)
+            return
+        for q, c in fits[i]:
+            if all(c is not o for _, o in picked):
+                walk(i + 1, picked + [(q, c)])
+
+    walk(0, [])
+    if best is None:
+        return None
+    return tuple(c for _, c in best), tuple(q for q, _ in best)
+
+
+def _composite_entries(comps: Sequence[_Comp], keys: Dict[str, List[Tuple[_Col, ...]]],
+                       vocab: _Vocab) -> List[Dict[str, Any]]:
+    out = []
+    for comp in sorted(comps, key=lambda c: (c.child, [x.name for x in c.cols], c.parent)):
+        per = []
+        for (c, p), (sampled, matched, ratio), q in zip(zip(comp.cols, comp.key), comp.results, comp.quality):
+            per.append({"child_column": c.name, "parent_column": p.name, "ratio": round(ratio, 4),
+                        "matched": matched, "sampled": sampled, "name_rule": _COMPOSITE_LABEL[q]})
+        ratio = min(r[2] for r in comp.results)
+        name_score = 1.0 if min(comp.quality) >= 2 else STRONG_NAME
+        checked = comp.declared or comp.tuple_res is not None
+        if comp.review == "ambiguous":
+            conf = REVIEW_ALT_CONF
+        elif comp.review:
+            conf = REVIEW_CONF
+        else:
+            support = 0.8 + 0.2 * min(1.0, max(r[0] for r in comp.results) / 20.0)
+            conf = round(min(1.0, (0.5 + 0.5 * name_score) * ratio * support
+                             * (1.0 if checked else COMPOSITE_INFERRED)), 3)
+        own_keys = {frozenset(c.name for c in k) for k in keys.get(comp.child, ())}
+        evidence: Dict[str, Any] = {
+            "name_rule": "composite:" + _COMPOSITE_LABEL[min(comp.quality)],
+            "name_score": name_score,
+            "per_column": per,
+            "ratio": round(ratio, 4),
+            "parent_key": "declared" if comp.declared else "inferred",
+            "tuple_checked": comp.tuple_res is not None,
+            "unverified": False,
+        }
+        if comp.tuple_res is not None:
+            evidence["tuple"] = comp.tuple_res
+        detail = (f"every column's values are in the parent's column; the parent's key "
+                  + ("is declared" if comp.declared else
+                     "is inferred from its names and counts (the sample cannot test a tuple)")
+                  + ("" if comp.tuple_res is None else "; the tuples were checked together"))
+        if comp.review == "ambiguous":
+            detail = f"the same columns fit {comp.label()} and {', '.join(comp.alternatives)} equally; for a reviewer"
+        elif comp.review == "weak_name":
+            detail = "every column fits only with a role in front of the parent column's name; for a reviewer"
+        elif comp.review == "tiny_table":
+            detail = f"{comp.parent} has {TINY_ROWS} rows or fewer: containment proves little; for a reviewer"
+        evidence["detail"] = detail
+        if comp.review:
+            evidence["review"] = comp.review
+            if comp.alternatives:
+                evidence["alternatives"] = list(comp.alternatives)
+        out.append({
+            "child_table": comp.child,
+            "child_columns": [c.name for c in comp.cols],
+            "parent_table": comp.parent,
+            "parent_columns": [p.name for p in comp.key],
+            "cardinality": "1:1" if comp.names in own_keys else "N:1",
+            "confidence": conf,
+            "suggested_name": "_".join(_name_parts(comp.parent, vocab)).upper() or _short_table(comp.parent).upper(),
+            "evidence": evidence,
+        })
+    return out
+
+
+# --------------------------------------------------------------------------
 # Main entry point (continued)
 # --------------------------------------------------------------------------
 
-def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overlap_many=None) -> dict:
+def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overlap_many=None,
+          overlap_tuple=None) -> dict:
     """Infer child -> parent relationships. See the module docstring.
 
     ``overlap_many`` (or an ``overlap.many`` attribute) takes a list of (child table, child
     column, parent table, parent column) and returns one overlap result (or exception) per
     pair, in order: every check of a round goes out in one call, so a caller can measure them
-    side by side. Without it ``overlap`` is called once per pair."""
+    side by side. Without it ``overlap`` is called once per pair.
+
+    ``overlap_tuple`` (or an ``overlap.tuple`` / ``overlap.overlap_tuple`` attribute), optional, takes
+    (child table, [child columns], parent table, [parent columns]) and returns one overlap result for
+    the tuples (``parent_unique`` for the parent's tuples): composite references are then checked as a
+    whole too. Without it they are checked column by column (step 10)."""
     notes: List[str] = []
     opts = _options(options, notes)
     tables = [t for t in (tables or []) if isinstance(t, dict) or t is None]
@@ -2315,11 +2907,21 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
             continue
         trap = None if child.audit else _trap(child.sing, vocab.words)
         if trap:
+            # a ...name column that is an identifier (signon.username -> account.userid): checked
+            # against the text keys whose name names the same thing, accepted on full containment
+            ids = [] if child.rows == 0 else [
+                p for p in _name_key_parents(child, compatible)
+                if (child.ltable, child.lname, p.ltable, p.lname) not in existing_pairs
+                and (p.ltable, p.lname, child.ltable, child.lname) not in existing_pairs]
             if found:
                 for cand in found:
-                    _reject(rejected, child, cand.parent, "trap_name", trap)
-            elif looks_like_ref:
+                    if all(cand.parent is not p for p in ids):
+                        _reject(rejected, child, cand.parent, "trap_name", trap)
+            elif looks_like_ref and not ids:
                 _reject(rejected, child, None, "trap_name", trap)
+            if ids:
+                plans[key] = [[_Cand(child, p, STRONG_NAME, "name_key", _RULE_RANK["name_key"], "part")
+                               for p in sorted(ids, key=lambda x: (x.table, x.name))]]
             continue
 
         # A strong name pointing at a column that is not unique: say so.
@@ -2341,7 +2943,7 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
         # child at all (this is what keeps id <-> id and surrogate key <-> surrogate key
         # out); it is skipped without a rejection row so that every table's key does
         # not show up as noise.
-        if child.key or (child.keylike and child.unique) or child.rows == 0:
+        if child.key or (child.keylike and child.unique) or child.ownname or child.rows == 0:
             continue
         # A role in front of part of a parent's name (returnmailerid -> mailer_types): name
         # evidence when every sampled value is in that parent, whatever the cardinality.
@@ -2651,6 +3253,9 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
             decisions = _ask_llm(llm, items, labels, notes)
 
     chosen: List[_Cand] = []
+    # weak names (role_part, name_key) that fit several parents equally: settled once the other links
+    # are known — a parent key that is itself a reference to another of them gives way to that one
+    deferred: List[Tuple[_Col, List[_Cand], List[_Cand]]] = []
     for key in sorted(by_child):
         cands = by_child[key]
         child = cands[0].child
@@ -2659,10 +3264,7 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
             best = cands[0]
             tied = [c for c in cands if c.kind == "part" and (c.score, c.rank) == (best.score, best.rank)]
             if best.kind == "part" and len(tied) > 1:
-                names = ", ".join(f"{c.parent.table}.{c.parent.name}" for c in tied)
-                for other in cands:
-                    _reject(rejected, child, other.parent, "ambiguous" if other in tied else "weaker_than",
-                            f"part of the name fits several parents equally: {names}")
+                deferred.append((child, cands, tied))
                 continue
             for other in cands[1:]:
                 _reject(rejected, child, other.parent, "weaker_than",
@@ -2718,6 +3320,31 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
                 f"{winner.parent.table}.{winner.parent.name} has stronger evidence")
     chosen = [c for c in chosen if id(c) not in dropped]
 
+    # A weak name fitting several parents equally (signon.username: account.userid and profile.userid):
+    # when every other one is itself a reference to one of them (profile.userid -> account.userid), that
+    # one — the root — is the parent; otherwise the column is ambiguous.
+    links = {(c.child.table, c.child.name, c.parent.table, c.parent.name) for c in chosen}
+    for child, cands, tied in deferred:
+        roots = [c for c in tied if not any((c.parent.table, c.parent.name, o.parent.table, o.parent.name) in links
+                                            for o in tied if o is not c)]
+        root = roots[0] if len(roots) == 1 else None
+        if root is not None and all((o.parent.table, o.parent.name, root.parent.table, root.parent.name) in links
+                                    for o in tied if o is not root) \
+                and (root.parent.table, root.parent.name, child.table, child.name) not in links:
+            for other in cands:
+                if other is root:
+                    continue
+                why = (f"{other.parent.table}.{other.parent.name} is itself a reference to "
+                       f"{root.parent.table}.{root.parent.name}; that key is the parent" if other in tied
+                       else f"{root.label()} preferred over {other.label()}")
+                _reject(rejected, child, other.parent, "weaker_than", why)
+            chosen.append(root)
+            continue
+        names = ", ".join(f"{c.parent.table}.{c.parent.name}" for c in tied)
+        for other in cands:
+            _reject(rejected, child, other.parent, "ambiguous" if other in tied else "weaker_than",
+                    f"part of the name fits several parents equally: {names}")
+
     # --------------------------------------------- columns without any value
     # Strong name evidence, the same type, and nothing to measure (the column, or its whole
     # table, holds no value): suggested as unverified, at low confidence, for a reviewer —
@@ -2753,6 +3380,42 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
             _reject(rejected, child, other.parent, "weaker_than",
                     f"{what}; the name fits {best.parent.table}.{best.parent.name} better")
         unverified.append(best)
+
+    # ------------------------------------------------------ composite references
+    # 2-3 columns pointing at a composite key, measured last with what is left of the budget. A single
+    # column that is only a part of an accepted one is not suggested on its own as well.
+    tuple_fn = overlap_tuple if overlap_tuple is not None else (
+        getattr(overlap, "tuple", None) or getattr(overlap, "overlap_tuple", None))
+    live_tables = sorted(t for t in by_table if t not in roles)
+    comps, comp_review, comp_keys = _composites(live_tables, by_table, row_ids, parents, meter,
+                                                tuple_fn if callable(tuple_fn) else None, opts, notes, prefer)
+    parts_of: Dict[Tuple[str, str], List[_Comp]] = {}
+    for comp in comps:
+        for c in comp.cols:
+            parts_of.setdefault((c.table, c.name), []).append(comp)
+
+    def composite_part(c: _Cand) -> Optional[_Comp]:
+        """The accepted composite this single link is only a part of: one to the same parent table, or
+        any one when the link's own name evidence is weak (values, a role)."""
+        for comp in parts_of.get((c.child.table, c.child.name), ()):
+            if c.parent.table == comp.parent or c.kind not in ("strong",) or c.review:
+                return comp
+        return None
+
+    def drop_parts(cands: List[_Cand]) -> List[_Cand]:
+        kept: List[_Cand] = []
+        for c in cands:
+            comp = composite_part(c)
+            if comp is None:
+                kept.append(c)
+                continue
+            _reject(rejected, c.child, c.parent, "composite_part",
+                    f"{c.child.name} is a part of {c.child.table}.({', '.join(x.name for x in comp.cols)}) -> "
+                    f"{comp.label()}; not suggested on its own")
+        return kept
+
+    chosen = drop_parts(chosen)
+    review_out = drop_parts(review_out)
 
     # ---------------------------------------------------------------- output
     groups: Dict[Tuple[str, str], List[_Cand]] = {}
@@ -2841,6 +3504,8 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
     return {
         "relationships": relationships,
         "unverified": unverified_out,
+        "composites": _composite_entries(comps, comp_keys, vocab),
+        "composite_review": _composite_entries(comp_review, comp_keys, vocab),
         "junctions": junctions,
         "rejected": rejected,
         "checks": meter.checks,
