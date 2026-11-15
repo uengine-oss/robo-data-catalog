@@ -374,16 +374,16 @@ class BudgetAndErrorTests(unittest.TestCase):
     def test_low_overlap_and_too_few_matches(self):
         db = FakeDB()
         db.add("s.customer", [("customer_id", "integer", True)], [(i,) for i in range(1, 11)])
-        db.add("s.invoice", [("invoice_id", "integer", True), ("customer_id", "integer", False)],
+        db.add("s.membership", [("membership_id", "integer", True), ("customer_id", "integer", False)],
                [(i, i + 100) for i in range(1, 21)])
         db.add("s.note", [("note_id", "integer", True), ("customer_id", "integer", False)],
                [(1, 1), (2, 1)])
         res = run(db, options={"min_matched": 3})
-        self.assertTrue(rejections(res, "s.invoice", "customer_id", "low_overlap"))
+        self.assertTrue(rejections(res, "s.membership", "customer_id", "low_overlap"))
         # one sampled value that matches: fewer than min_matched sampled, all matched -> accepted
         self.assertIsNotNone(rel(res, "s.note", "customer_id"))
         res = run(db, options={"min_ratio": 0.5, "min_matched": 3})
-        self.assertIsNone(rel(res, "s.invoice", "customer_id"))
+        self.assertIsNone(rel(res, "s.membership", "customer_id"))
 
 
 class LlmTests(unittest.TestCase):
@@ -474,17 +474,17 @@ class EdgeCaseTests(unittest.TestCase):
     def test_missing_stats_and_types(self):
         db = FakeDB()
         db.add("x.customer", [("customer_id", "", True)], [(i,) for i in range(1, 11)])
-        db.add("x.invoice", [("invoice_id", "integer", True), ("customer_id", None, False)],
+        db.add("x.membership", [("membership_id", "integer", True), ("customer_id", None, False)],
                [(i, i % 10 + 1) for i in range(1, 31)])
         res = infer(db.catalog(), db.stats(), db.overlap)
-        self.assertIsNotNone(rel(res, "x.invoice", "customer_id"))
+        self.assertIsNotNone(rel(res, "x.membership", "customer_id"))
         self.assertTrue(any("inferred from samples" in n for n in res["notes"]))
         # no stats at all: declared keys are trusted as parents, overlap still decides
         typed = [{"table": "x.customer", "columns": [{"name": "customer_id", "type": "integer", "key": True}]},
-                 {"table": "x.invoice", "columns": [{"name": "invoice_id", "type": "integer", "key": True},
-                                                    {"name": "customer_id", "type": "integer", "key": False}]}]
+                 {"table": "x.membership", "columns": [{"name": "membership_id", "type": "integer", "key": True},
+                                                       {"name": "customer_id", "type": "integer", "key": False}]}]
         res = infer(typed, {}, db.overlap)
-        self.assertIsNotNone(rel(res, "x.invoice", "customer_id"))
+        self.assertIsNotNone(rel(res, "x.membership", "customer_id"))
         # without a type and without stats the family is unknown: nothing is guessed
         res = infer(db.catalog(), {}, db.overlap)
         self.assertEqual(res["relationships"], [])
@@ -725,20 +725,20 @@ class ExtensionTableTests(unittest.TestCase):
 
     def test_named_child_prefers_the_base(self):
         db = FakeDB()
-        db.add("inv.items", [("itemid", "integer", False), ("itemname", "text", False)],
-               [(i, f"Item {i}") for i in range(1, 31)])
-        db.add("inv.itemstock", [("itemid", "integer", False), ("onhand", "integer", False)],
+        db.add("rx.drugs", [("drugid", "integer", False), ("drugname", "text", False)],
+               [(i, f"Drug {i}") for i in range(1, 31)])
+        db.add("rx.drugstock", [("drugid", "integer", False), ("onhand", "integer", False)],
                [(i, i * 3) for i in range(1, 31)])
-        db.add("inv.pickrows", [("pickrowid", "integer", False), ("itemid", "integer", False)],
+        db.add("rx.refills", [("refillid", "integer", False), ("drugid", "integer", False)],
                [(i, i % 30 + 1) for i in range(1, 91)])
         res = run(db)
-        r = rel(res, "inv.pickrows", "itemid")
-        self.assertEqual((r["parent_table"], r["parent_column"]), ("inv.items", "itemid"))
-        self.assertTrue(rejections(res, "inv.pickrows", "itemid", "extension_of"))
-        r = rel(res, "inv.itemstock", "itemid")
-        self.assertEqual((r["parent_table"], r["cardinality"]), ("inv.items", "1:1"))
-        self.assertEqual(res["tables"]["inv.itemstock"]["extension_of"], "inv.items")
-        self.assertIsNone(res["tables"]["inv.items"]["extension_of"])
+        r = rel(res, "rx.refills", "drugid")
+        self.assertEqual((r["parent_table"], r["parent_column"]), ("rx.drugs", "drugid"))
+        self.assertTrue(rejections(res, "rx.refills", "drugid", "extension_of"))
+        r = rel(res, "rx.drugstock", "drugid")
+        self.assertEqual((r["parent_table"], r["cardinality"]), ("rx.drugs", "1:1"))
+        self.assertEqual(res["tables"]["rx.drugstock"]["extension_of"], "rx.drugs")
+        self.assertIsNone(res["tables"]["rx.drugs"]["extension_of"])
 
     def test_value_only_child_is_not_ambiguous_between_base_and_extension(self):
         db = FakeDB()
@@ -746,14 +746,14 @@ class ExtensionTableTests(unittest.TestCase):
                [(f"A{i:03d}", f"Account {i}") for i in range(1, 41)])
         db.add("crm.account_profiles", [("account_code", "character varying(8)", False), ("tier", "text", False)],
                [(f"A{i:03d}", ["gold", "silver"][i % 2]) for i in range(1, 41)])
-        db.add("crm.invoices", [("invoice_no", "integer", False), ("payer", "character varying(8)", False)],
+        db.add("crm.memberships", [("membership_no", "integer", False), ("payer", "character varying(8)", False)],
                [(i, f"A{i % 40 + 1:03d}") for i in range(1, 101)])
         res = run(db)
-        r = rel(res, "crm.invoices", "payer")
+        r = rel(res, "crm.memberships", "payer")
         self.assertEqual((r["parent_table"], r["parent_column"]), ("crm.accounts", "account_code"))
-        rej = rejections(res, "crm.invoices", "payer", "extension_of")
+        rej = rejections(res, "crm.memberships", "payer", "extension_of")
         self.assertEqual([x["parent_table"] for x in rej], ["crm.account_profiles"])
-        self.assertFalse(rejections(res, "crm.invoices", "payer", "ambiguous"))
+        self.assertFalse(rejections(res, "crm.memberships", "payer", "ambiguous"))
 
 
 class FairBudgetTests(unittest.TestCase):
@@ -889,8 +889,8 @@ def mirror_db(view_ds="web", nullable_view=True, project=True, view_first=False)
     db.add("core.bookings", [("bookingid", "integer", False), ("clientid", "integer", False),
                              ("note", "text", False)],
            [(i, i % 60 + 1, f"n{i}") for i in range(1, 201)])
-    db.add("core.invoices", [("invoiceid", "integer", False), ("clientid", "integer", False),
-                             ("bookingid", "integer", False)],
+    db.add("core.reviews", [("reviewid", "integer", False), ("clientid", "integer", False),
+                            ("bookingid", "integer", False)],
            [(i, i % 60 + 1, i % 200 + 1) for i in range(1, 151)])
     cols = [("clientid", "integer", False), ("clientname", "text", False), ("phone", "text", False)]
     if not project:
@@ -927,7 +927,7 @@ class MirrorViewTests(unittest.TestCase):
         for r in res["relationships"]:
             self.assertNotIn(view_ds + ".", r["child_table"] + r["parent_table"])
         for col in ("clientid",):
-            for child in ("core.bookings", "core.invoices"):
+            for child in ("core.bookings", "core.reviews"):
                 r = rel(res, child, col)
                 self.assertEqual((r["parent_table"], r["parent_column"]), ("core.clients", "clientid"), child)
         r = rel(res, "core.clients", "segmentid")
@@ -1090,10 +1090,10 @@ class RolePrefixTests(unittest.TestCase):
         db = FakeDB()
         db.add("geo.zones", [("zoneid", "integer", False), ("zonename", "text", False)],
                [(i, f"Zone {i}") for i in range(1, 6)])
-        db.add("inv.package_types", [("package_type_id", "integer", False), ("label", "text", False)],
+        db.add("inv.mailer_types", [("mailer_type_id", "integer", False), ("label", "text", False)],
                [(i, f"P{i}") for i in range(1, 5)])
         db.add("inv.parcels", [("parcelid", "integer", False), ("tozoneid", "integer", False),
-                               ("returnpackageid", "integer", False), ("pickupzoneid", "integer", False),
+                               ("returnmailerid", "integer", False), ("pickupzoneid", "integer", False),
                                ("weight", "integer", False)],
                [(i, i % 3 + 1, i % 2 + 1, i % 4 + 2, i * 7) for i in range(1, 61)])
         return db
@@ -1106,8 +1106,8 @@ class RolePrefixTests(unittest.TestCase):
         self.assertEqual((r["parent_table"], r["parent_column"]), ("geo.zones", "zoneid"))
         self.assertEqual(r["evidence"]["name_rule"], "role_part")
         self.assertGreaterEqual(r["confidence"], 0.7)
-        r = rel(res, "inv.parcels", "returnpackageid")  # the first word of package_types
-        self.assertEqual((r["parent_table"], r["parent_column"]), ("inv.package_types", "package_type_id"))
+        r = rel(res, "inv.parcels", "returnmailerid")  # the first word of mailer_types
+        self.assertEqual((r["parent_table"], r["parent_column"]), ("inv.mailer_types", "mailer_type_id"))
         self.assertEqual(r["evidence"]["name_rule"], "role_part")
         self.assertIsNone(rel(res, "inv.parcels", "weight"))
 
@@ -1129,10 +1129,10 @@ class RolePrefixTests(unittest.TestCase):
 
     def test_a_word_several_tables_share_names_none(self):
         db = self.db()
-        db.add("inv.package_sizes", [("package_size_id", "integer", False), ("label", "text", False)],
+        db.add("inv.mailer_sizes", [("mailer_size_id", "integer", False), ("label", "text", False)],
                [(i, f"S{i}") for i in range(1, 5)])
         res = run(db)
-        self.assertIsNone(rel(res, "inv.parcels", "returnpackageid"))
+        self.assertIsNone(rel(res, "inv.parcels", "returnmailerid"))
 
 
 class SelfReferenceTests(unittest.TestCase):
@@ -1378,11 +1378,11 @@ class ValueOnlySerialTests(unittest.TestCase):
 
     def db(self):
         db = FakeDB()
-        db.add("sales.invoices", [("invoiceid", "integer", False), ("note", "text", False)],
-               [(i, f"inv {i}") for i in range(1, 100001)])
-        db.add("geo.towns", [("townid", "integer", False), ("townname", "text", False),
-                             ("population", "integer", False), ("inhabitants", "integer", False)],
-               [(i, f"Town {i}", 1200 + (i * 7919) % 3700, int(120 * 1.0225 ** ((i * 37) % 300)))
+        db.add("ops.journeys", [("journeyid", "integer", False), ("note", "text", False)],
+               [(i, f"run {i}") for i in range(1, 100001)])
+        db.add("fleet.depots", [("depotid", "integer", False), ("depotname", "text", False),
+                                ("capacity", "integer", False), ("area", "integer", False)],
+               [(i, f"Yard {i}", 1200 + (i * 7919) % 3700, int(120 * 1.0225 ** ((i * 37) % 300)))
                 for i in range(1, 301)])
         # a reference with no identifier name: repeated values, not a measure
         db.add("hr.staff", [("staffid", "integer", False), ("fullname", "text", False)],
@@ -1394,38 +1394,38 @@ class ValueOnlySerialTests(unittest.TestCase):
     def test_measure_is_not_linked_to_a_serial_key(self):
         db = self.db()
         # every value is "in" the serial key: overlap alone would link them
-        for col in ("population", "inhabitants"):
-            self.assertEqual(db.overlap("geo.towns", col, "sales.invoices", "invoiceid")["ratio"], 1.0)
+        for col in ("capacity", "area"):
+            self.assertEqual(db.overlap("fleet.depots", col, "ops.journeys", "journeyid")["ratio"], 1.0)
         db.calls.clear()
         res = run(db)
-        for col in ("population", "inhabitants"):
-            self.assertIsNone(rel(res, "geo.towns", col), col)
-            self.assertIsNone(unverified(res, "geo.towns", col), col)
-            rej = rejections(res, "geo.towns", col, "value_only_serial")
-            self.assertIn(("sales.invoices", "invoiceid"), [(r["parent_table"], r["parent_column"]) for r in rej])
+        for col in ("capacity", "area"):
+            self.assertIsNone(rel(res, "fleet.depots", col), col)
+            self.assertIsNone(unverified(res, "fleet.depots", col), col)
+            rej = rejections(res, "fleet.depots", col, "value_only_serial")
+            self.assertIn(("ops.journeys", "journeyid"), [(r["parent_table"], r["parent_column"]) for r in rej])
             self.assertFalse([c for c in db.calls if c[1] == col], col)  # never measured
-        self.assertIn("measure by its name", rejections(res, "geo.towns", "population", "value_only_serial")[0]["detail"])
-        self.assertIn("like a measure", rejections(res, "geo.towns", "inhabitants", "value_only_serial")[0]["detail"])
-        self.assertIn("dense serial", rejections(res, "geo.towns", "population", "value_only_serial")[0]["detail"])
+        self.assertIn("measure by its name", rejections(res, "fleet.depots", "capacity", "value_only_serial")[0]["detail"])
+        self.assertIn("like a measure", rejections(res, "fleet.depots", "area", "value_only_serial")[0]["detail"])
+        self.assertIn("dense serial", rejections(res, "fleet.depots", "capacity", "value_only_serial")[0]["detail"])
 
     def test_what_reads_as_a_measure(self):
         db = self.db()
         db.add("t.x", [("rowid", "integer", False), ("total", "integer", False), ("lead_days", "integer", False),
-                       ("owner", "integer", False), ("population_id", "integer", False)],
+                       ("owner", "integer", False), ("capacity_id", "integer", False)],
                [(i, 1000 + i * 37, i % 10 + 3, i % 12 + 1, 1000 + i * 37) for i in range(1, 61)])
         _, by_table, _ = relinfer._prepare(db.catalog(), db.stats(), [])
-        cols = {c.name: c for t in ("t.x", "geo.towns", "docs.documents") for c in by_table[t]}
+        cols = {c.name: c for t in ("t.x", "fleet.depots", "docs.documents") for c in by_table[t]}
         got = {n: bool(relinfer._measure_like(cols[n]))
-               for n in ("total", "lead_days", "owner", "population_id", "population", "inhabitants")}
-        self.assertEqual(got, {"total": True, "lead_days": False, "owner": False, "population_id": False,
-                               "population": True, "inhabitants": True})
-        self.assertTrue(relinfer._dense_serial(by_table["sales.invoices"][0]))
+               for n in ("total", "lead_days", "owner", "capacity_id", "capacity", "area")}
+        self.assertEqual(got, {"total": True, "lead_days": False, "owner": False, "capacity_id": False,
+                               "capacity": True, "area": True})
+        self.assertTrue(relinfer._dense_serial(by_table["ops.journeys"][0]))
         self.assertFalse(relinfer._dense_serial(cols["total"]))
 
     def test_a_reference_without_an_identifier_name_still_counts(self):
         db = self.db()
-        del db.tables["sales.invoices"]
-        del db.tables["geo.towns"]
+        del db.tables["ops.journeys"]
+        del db.tables["fleet.depots"]
         r = rel(run(db), "docs.documents", "owner")
         self.assertEqual((r["parent_table"], r["parent_column"], r["evidence"]["name_rule"]),
                          ("hr.staff", "staffid", "value_only"))
@@ -1554,11 +1554,11 @@ class TinyTableTests(unittest.TestCase):
 
     def db(self):
         db = FakeDB()
-        db.add("geo.cities", [("cityid", "integer", False), ("cityname", "text", False)],
-               [(i, f"City {i}") for i in range(1, 101)])
+        db.add("geo.localities", [("localityid", "integer", False), ("localityname", "text", False)],
+               [(i, f"Locality {i}") for i in range(1, 101)])
         db.add("geo.zones", [("zoneid", "integer", False), ("zonename", "text", False)],
                [(i, f"Zone {i}") for i in range(1, 6)])
-        db.add("cfg.siteprofiles", [("siteprofileid", "integer", False), ("basecityid", "integer", False),
+        db.add("cfg.siteprofiles", [("siteprofileid", "integer", False), ("baselocalityid", "integer", False),
                                     ("tozoneid", "integer", False), ("displayname", "text", False)],
                [(1, 17, 3, "App")])
         db.add("ops.jobs", [("jobid", "integer", False), ("siteprofileid", "integer", False)],
@@ -1593,8 +1593,8 @@ class TinyTableTests(unittest.TestCase):
 
     def test_links_out_by_name(self):
         res = run(self.db())
-        r = rel(res, "cfg.siteprofiles", "basecityid")  # strong name: measured, normal rules
-        self.assertEqual((r["parent_table"], r["parent_column"]), ("geo.cities", "cityid"))
+        r = rel(res, "cfg.siteprofiles", "baselocalityid")  # strong name: measured, normal rules
+        self.assertEqual((r["parent_table"], r["parent_column"]), ("geo.localities", "localityid"))
         self.assertEqual((r["evidence"]["sampled"], r["evidence"]["ratio"]), (1, 1.0))
         self.assertLess(r["confidence"], 0.9)  # one value: less proof
         self.assertIsNone(rel(res, "cfg.siteprofiles", "tozoneid"))  # weak name, one value: review
@@ -1618,7 +1618,7 @@ class TinyTableTests(unittest.TestCase):
 
     def test_a_copy_of_a_single_row_table_is_not_a_second_parent(self):
         db = self.db()
-        db.add("web.siteprofiles", [("siteprofileid", "integer", False), ("basecityid", "integer", False),
+        db.add("web.siteprofiles", [("siteprofileid", "integer", False), ("baselocalityid", "integer", False),
                                     ("displayname", "text", False)], [(1, 17, "App")])
         res = run(db)
         t = res["tables"]["web.siteprofiles"]

@@ -85,8 +85,8 @@ How the decision is made
    key_token           0.75   alt_part_no -> material.part_no
    abbrev:<rule>       0.75   vendor_code -> supplier.supplier_code (via map)
    self_role           0.75   orders.previous_order_id -> orders.order_id
-   role_part           0.75*  tozoneid -> zones.zoneid, returnpackageid ->
-                              package_types.package_type_id (full containment)
+   role_part           0.75*  tozoneid -> zones.zoneid, returnmailerid ->
+                              mailer_types.mailer_type_id (full containment)
    similar_stem        0.6    custmr_id -> customer.id (difflib >= 0.85)
    value_only          0.0    no usable name evidence
    code_values         0.0*   sku_code -> item.item_id ('I-PCB' codes; full
@@ -109,7 +109,7 @@ How the decision is made
    low-cardinality limits below do not apply (a small lookup table).
    An integer column without an identifier name (no key suffix, not its table's
    key, no ``_ref``/``_fk``) that reads as a measure — a measure word in its name
-   (``population``, ``total``, ``*seconds``) with spread-out values, or large,
+   (``capacity``, ``total``, ``*seconds``) with spread-out values, or large,
    spread-out values on nearly every row — is never checked value-only: a key
    numbered 1, 2, 3 ... "contains" any number in its range (``value_only_serial``).
 4. Columns whose name gives strong evidence (>= 0.75) for at least one parent
@@ -1523,7 +1523,7 @@ def _spread_out(col: _Col) -> bool:
 def _measure_values(col: _Col) -> bool:
     """Whole numbers that read like a measure rather than row numbers, with no name to go by:
     large and spread over an order of magnitude or more, hardly any two next to each other, and
-    a different value on nearly every row (a population, a mileage) — a reference repeats its
+    a different value on nearly every row (a floor area, a mileage) — a reference repeats its
     parent's keys."""
     vals = _int_values(col.known) if col.family == "int" else []
     if len(vals) < 5 or vals[-1] < MEASURE_MIN or vals[-1] < MEASURE_SPREAD * max(1, vals[0]):
@@ -1598,8 +1598,8 @@ def _key_candidates(rows: Sequence[_Col], words: Optional[Dict[str, Tuple[str, .
 # --------------------------------------------------------------------------
 
 def _stem_and_suffix(col: _Col) -> Optional[Tuple[str, str]]:
-    """``return_package_id`` -> ("returnpackage", "id"); a run-together name that no dictionary
-    word cut (``returnpackageid``) loses its key suffix too when 6+ letters are left (a role of
+    """``return_mailer_id`` -> ("returnmailer", "id"); a run-together name that no dictionary
+    word cut (``returnmailerid``) loses its key suffix too when 6+ letters are left (a role of
     two letters and an entity of four)."""
     toks = list(col.sing)
     if len(toks) >= 2 and toks[-1] in KEY_SUFFIXES:
@@ -1616,7 +1616,7 @@ class _PartIndex:
     """Parents by their entity name, run together and singular — the whole table name, the key
     name without its suffix, and for a name of several words its first and last word — so that
     ``<role><entity>id`` finds the parent whose entity it names after a role of 2+ letters
-    (``tocurrencycode`` -> ``currency``, ``returnpackageid`` -> ``package_types``). Words come
+    (``tocurrencycode`` -> ``currency``, ``returnmailerid`` -> ``mailer_types``). Words come
     from the name's own separators or the catalog's dictionary, never from guessing at letters;
     a first or last word that several tables share names none of them."""
 
@@ -2343,7 +2343,7 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
         # not show up as noise.
         if child.key or (child.keylike and child.unique) or child.rows == 0:
             continue
-        # A role in front of part of a parent's name (returnpackageid -> package_types): name
+        # A role in front of part of a parent's name (returnmailerid -> mailer_types): name
         # evidence when every sampled value is in that parent, whatever the cardinality.
         part: List[_Cand] = []
         for n, p in sorted(parts.find(child), key=lambda np_: (-np_[0], np_[1].table, np_[1].name)):
@@ -2408,7 +2408,7 @@ def infer(tables, stats, overlap, *, llm=None, existing=(), options=None, overla
             top = options_for_child[:max(0, opts["top_parents"])]
             why = _measure_like(child, vocab.words) if any(c.rule == "value_only" for c in top) else None
             if why:
-                # a measure (a population, a total) inside an integer key numbered 1, 2, 3 ...: any
+                # a measure (a capacity, a total) inside an integer key numbered 1, 2, 3 ...: any
                 # number in its range is "contained", so overlap alone is no evidence. Not measured;
                 # and none of its value-only parents is kept, so no other one wins by elimination.
                 for cand in top:
