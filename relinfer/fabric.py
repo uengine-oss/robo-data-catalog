@@ -163,12 +163,18 @@ def ident(x: str) -> str:
 
 
 def suggest(bolt: Bolt, req: dict, *, options=None, llm: Optional[Callable[[str], str]] = None,
-            workers: Optional[int] = None) -> Dict[str, Any]:
+            workers: Optional[int] = None, hints: Optional[dict] = None) -> Dict[str, Any]:
     """Measure the request's datasources through `bolt` and judge them with relinfer.
 
     `options` are the checked options (request_options(req)); `llm`, when given, answers one prompt
     with JSON (it chooses among verified parents of a column whose name says nothing); `workers` is
-    the number of sessions `bolt` measures with (overlap rounds go out side by side when > 1)."""
+    the number of sessions `bolt` measures with (overlap rounds go out side by side when > 1).
+
+    `hints` is what a caller knows that the engine does not report (its `SHOW TABLES` has no kind and
+    `SHOW COLUMNS`' key is a virtual node's key, not the source's): `{"tables": {"<ds>.<table>": {"kind":
+    "view", "keys": [column, ...]}}, "existing": [[child, column, parent, column], ...]}` — e.g. from
+    the DDL. A kind the engine reports wins over a hinted one; hinted keys are added to the engine's;
+    hinted relationships are already known (not suggested again, listed in `already`)."""
     workers = int(workers if workers is not None else bolt.workers)
     names = [d for d in req.get("datasources") or [] if isinstance(d, str)]
     sample = int(req.get("sample") or 1000)
@@ -185,6 +191,8 @@ def suggest(bolt: Bolt, req: dict, *, options=None, llm: Optional[Callable[[str]
             listed.append((f'{ds}.{t["table"].split(".", 1)[1]}', relation_kind(t)))
     timing["catalog_ms"] = int((time.time() - t0) * 1000)
 
+    hinted = {str(k).lower(): v for k, v in ((hints or {}).get("tables") or {}).items() if isinstance(v, dict)}
+
     t1 = time.time()
     got = bolt.map(lambda ft: bolt.run(f"SHOW COLUMN STATS FROM {ft[0]} SAMPLE {sample}", "stats"), listed)
     tables, stats, failed = [], {}, []
@@ -192,11 +200,15 @@ def suggest(bolt: Bolt, req: dict, *, options=None, llm: Optional[Callable[[str]
         if isinstance(rows, Exception):
             failed.append(f"{full}: {type(rows).__name__}: {str(rows)[:160]}")
             continue
+        hint = hinted.get(full.lower()) or {}
+        keys = {str(c).lower() for c in hint.get("keys") or ()}
         entry = {
             "table": full,
-            "columns": [{"name": r["column"], "type": r["type"], "nullable": bool(r["nullable"]), "key": bool(r["key"])} for r in rows],
+            "columns": [{"name": r["column"], "type": r["type"], "nullable": bool(r["nullable"]),
+                         "key": bool(r["key"]) or str(r["column"]).lower() in keys} for r in rows],
         }
-        if kind:  # an engine that says which tables are views: relinfer leaves them out
+        kind = kind or hint.get("kind")
+        if kind:  # an engine (or a hint) that says which tables are views: relinfer leaves them out
             entry["kind"] = kind
         tables.append(entry)
         stats[full] = {r["column"]: {
@@ -219,6 +231,10 @@ def suggest(bolt: Bolt, req: dict, *, options=None, llm: Optional[Callable[[str]
             (fn, fp), (tn, tp) = r["from"].split(".", 1), r["to"].split(".", 1)
             if fn in gnodes and tn in gnodes:
                 existing.append((gnodes[fn]["source"], fp, gnodes[tn]["source"], tp))
+    measured = {t["table"].lower(): t["table"] for t in tables}
+    for e in (hints or {}).get("existing") or ():
+        if len(e) == 4 and str(e[0]).lower() in measured and str(e[2]).lower() in measured:
+            existing.append((measured[str(e[0]).lower()], e[1], measured[str(e[2]).lower()], e[3]))
     timing["graphs_ms"] = int((time.time() - t1) * 1000)
 
     def measure(pair):

@@ -52,6 +52,10 @@ Studio 데스크톱의 복사본(`resources/relinfer`)에는 `__init__.py` · `r
   (`sampled · matched · ratio · parent_unique`). `overlap_many(pairs)` 는 한 회차를 한꺼번에(나란히) 잰다.
 - `overlap_tuple(ct, [cc…], pt, [pc…])` 는 없어도 된다: 있으면 복합 키 참조를 튜플로도 잰다. 없으면 열마다 `overlap` 으로 잰다.
 
+`fabric.suggest(bolt, req, hints=...)` 의 `hints` 는 엔진이 말하지 않는 것을 호출자가 알 때 준다(G5): 표마다
+`kind`(뷰)와 선언 키 열, 그리고 이미 선언된 관계(`existing`). robo-data-catalog 는 Analyzer 가 DDL 에서 읽은 것을
+넘긴다. 엔진이 kind 를 말하면 그쪽이 이긴다.
+
 두 어댑터 모두 같은 측정 정의(엔진의 source profiling)를 따르고, 결과는 같은 모양이다:
 `relationships · unverified · composites · composite_review · rejected · junctions · tables · already · checks ·
 rounds · notes · options · llm_used · workers · queries · timing · elapsed_ms`. `composites` 는 2~3열 참조라
