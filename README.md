@@ -80,12 +80,30 @@ POST /robo/schema/infer-relationships
 {"source": "sql", "datasources": ["erp"], "schema": "public", "options": {"max_checks": 600}, "persist": true}
 ```
 
-- `source: "fabric"` — Ontological 패브릭(`ONTOLOGICAL_FABRIC_URI` 의 Bolt)에서 `SHOW COLUMN STATS` ·
-  `SHOW VALUE OVERLAP` 로 잰다. 데이터소스가 달라도 된다. 설정되어 있으면 기본.
-- `source: "sql"` — Analyzer 가 만든 TABLE/COLUMN 을 robo-data-fabric(`DATA_FABRIC_URL`) SQL 로 잰다.
-  `persist: true` 면 채택한 관계를 Catalog 소유 `FK`(`description: 'inferred'`)로 저장한다. DDL·사용자 FK 는 그대로.
-- 응답: `relationships`(근거·신뢰도), `unverified`, `rejected`(사유 코드), `junctions`, `tables`, `already`,
-  `checks`, `notes`, `options`, `queries`, `timing`. 잘못된 옵션 400, 측정 경로 없음 503.
+- 측정 경로의 기본은 배포 구성을 따른다(아래 「배포 구성」). `source` 로 고를 수도 있다.
+- `source: "fabric"` — Ontological 패브릭에서 `SHOW COLUMN STATS` · `SHOW VALUE OVERLAP` 로 잰다(그래프 연결 또는
+  `ONTOLOGICAL_FABRIC_URI`). Analyzer 가 DDL 에서 읽은 뷰 · 선언 키 · 선언 FK 를 힌트로 함께 넘긴다.
+- `source: "sql"` — Analyzer 가 만든 TABLE/COLUMN 을 SQL 로 잰다(구성 2: robo-data-fabric `DATA_FABRIC_URL`,
+  원천 `information_schema` 로 뷰를 가른다. 구성 1: `QUERY FABRIC`). 분석 전이면 원천의 표 목록으로 잰다.
+- `persist: true`(두 경로) — 채택한 관계(복합 키 포함)를 Catalog 소유 `FK`(`inferred: true`, `description: 'inferred'`)로,
+  검토 후보를 `FK_CANDIDATE` 로 저장한다. DDL·사용자 FK 는 그대로.
+- 응답: `relationships`(근거·신뢰도), `composites`, `unverified`, `composite_review`, `rejected`(사유 코드),
+  `junctions`, `tables`, `already`, `checks`, `notes`, `options`, `queries`, `timing`, 그리고 화면용 `fk`
+  (`declared` · `inferred` · `review`). 잘못된 옵션 400, 측정 경로 없음 503.
+- `GET /robo/schema/inferred-relationships?datasource=` — 저장된 세 목록. `POST …/accept` · `…/dismiss` — 검토 후보 채택·버리기.
+- Analyzer 는 `POST /robo/analyze` 의 `inferFkRelations: true` 일 때 분석이 끝난 뒤 이것을 `persist: true` 로 부른다.
+
+## 배포 구성
+
+`DEPLOY_VARIANT` = `ontological`(기본) | `neo4j-mindsdb` | `auto`. 기동 때 `NEO4J_URI` 의 엔진을 확인하고 설정과 다르면
+멈춘다(`DEPLOY_PROBE=false` 로 끌 수 있다). 결과는 `GET /robo/system/capabilities`.
+
+| | 구성 1 — Ontological 단일 | 구성 2 — Neo4j + MindsDB |
+|---|---|---|
+| 원천 표 · 컬럼 | `SHOW TABLES FROM ds` · `SHOW COLUMNS FROM ds.t` (Bolt) | robo-data-fabric `/api/datasources/{ds}/tables[/{t}/schema]` |
+| 표본 · 임의 SELECT | `QUERY FABRIC WITH {datasource, max_rows} <SELECT>` | robo-data-fabric `POST /api/query` (MindsDB 통과 SQL) |
+| 관계 추론 측정 | `SHOW COLUMN STATS` · `SHOW VALUE OVERLAP` | SQL (`relinfer/sql.py`) |
+| 뷰 구별 | 엔진이 말하지 않음 — Analyzer DDL 힌트(엔진 일은 따로) | 원천 `information_schema.tables` |
 
 시험: `cd relinfer && python3 -m unittest`, 정확도: `python3 relinfer/dev/score.py`(맞은 87.8% · 찾은 85.3%).
 
