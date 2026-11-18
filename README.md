@@ -95,15 +95,17 @@ POST /robo/schema/infer-relationships
 
 ## 배포 구성
 
-`DEPLOY_VARIANT` = `ontological`(기본) | `neo4j-mindsdb` | `auto`. 기동 때 `NEO4J_URI` 의 엔진을 확인하고 설정과 다르면
-멈춘다(`DEPLOY_PROBE=false` 로 끌 수 있다). 결과는 `GET /robo/system/capabilities`.
+`DEPLOY_VARIANT` = `ontological`(기본) | `neo4j-mindsdb` | `age-fabric` | `auto`. 기동 때 `NEO4J_URI` 의 엔진을 확인하고
+설정과 다르면 멈춘다(`DEPLOY_PROBE=false` 로 끌 수 있다). 결과는 `GET /robo/system/capabilities`.
 
-| | 구성 1 — Ontological 단일 | 구성 2 — Neo4j + MindsDB |
-|---|---|---|
-| 원천 표 · 컬럼 | `SHOW TABLES FROM ds` · `SHOW COLUMNS FROM ds.t` (Bolt) | robo-data-fabric `/api/datasources/{ds}/tables[/{t}/schema]` |
-| 표본 · 임의 SELECT | `QUERY FABRIC WITH {datasource, max_rows} <SELECT>` | robo-data-fabric `POST /api/query` (MindsDB 통과 SQL) |
-| 관계 추론 측정 | `SHOW COLUMN STATS` · `SHOW VALUE OVERLAP` | SQL (`relinfer/sql.py`) |
-| 뷰 구별 | 엔진이 말하지 않음 — Analyzer DDL 힌트(엔진 일은 따로) | 원천 `information_schema.tables` |
+| | 구성 1 — Ontological 단일 | 구성 2 — Neo4j + MindsDB | 구성 3 — AGE + og-fabric |
+|---|---|---|---|
+| 판별 | 꼬리표에 `ontolog` | 그 밖 | 꼬리표에 `age-bolt` + og-fabric `GET /api/capabilities` 의 `kind: service` |
+| 원천 테이블 · 컬럼 | `SHOW TABLES FROM ds` · `SHOW COLUMNS FROM ds.t` (Bolt) | robo-data-fabric `/api/datasources/{ds}/tables[/{t}/schema]` | og-fabric 같은 경로(`Authorization: Bearer <DATA_FABRIC_TOKEN>`) |
+| 표본 · 임의 SELECT | `QUERY FABRIC WITH {datasource, max_rows} <SELECT>` | robo-data-fabric `POST /api/query` (MindsDB 통과 SQL) | og-fabric `POST /api/query` (PostgreSQL, 테이블 이름은 한정하지 않음) |
+| 관계 추론 측정 | `SHOW COLUMN STATS` · `SHOW VALUE OVERLAP` | SQL (`relinfer/sql.py`) | SQL (`relinfer/sql.py`, 방언 postgres) |
+| 뷰 구별 | 엔진이 말하지 않음 — Analyzer DDL 힌트(엔진 일은 따로) | 원천 `information_schema.tables` | og-fabric 테이블 목록의 `kind` |
+| 이미 아는 관계 | 그래프의 선언 `FK` 간선 | 그래프의 선언 `FK` 간선 | 그래프의 선언 `FK` 간선 |
 
 시험: `cd relinfer && python3 -m unittest`, 정확도: `python3 relinfer/dev/score.py`(맞은 87.8% · 찾은 85.3%).
 

@@ -11,7 +11,9 @@ One judgement (relinfer/relinfer.py), two ways to measure, chosen by the deploym
   sql     the Analyzer's TABLE/COLUMN nodes of the requested datasources, measured with plain SQL
           through the SourceQuery port (relinfer/sql.py): variant 2 robo-data-fabric over MindsDB
           (DATA_FABRIC_URL, POST /api/query), whose source also says which relations are views
-          (information_schema); variant 1 QUERY FABRIC.
+          (information_schema); variant 1 QUERY FABRIC; variant age-fabric the fabric service og-fabric
+          (DATA_FABRIC_URL + DATA_FABRIC_TOKEN, POST /api/query in PostgreSQL, views from its table listing).
+          Already-known relationships are the graph's declared FK edges either way.
 
 The result has the same shape either way (relationships, composites, unverified, composite_review,
 rejected, junctions, tables, options, timing, queries, ...). With ``persist`` (either source) the
@@ -291,13 +293,15 @@ async def _infer_sql(req: Dict[str, Any], options, llm, *, persist: bool,
     over MindsDB; variant 1: QUERY FABRIC — PostgreSQL over the foreign tables)."""
     cfg = CATALOG_SETTINGS.relationship_inference
     fabric_kind = current_capabilities().source.kind == "fabric"
+    # og-fabric (variant age-fabric): one dialect, a datasource's tables unqualified in its own schema
+    service_kind = current_capabilities().source.kind == "service"
     fabric_url = CATALOG_SETTINGS.metadata_enrichment.data_fabric_url
     if not fabric_kind and not fabric_url:
         raise InferenceUnavailable("DATA_FABRIC_URL is not set: no way to read the sources")
     datasources = [d for d in req.get("datasources") or [] if isinstance(d, str)]
     if not datasources:
         raise BadRequest("datasources: name at least one datasource (the sql source reads the Catalog's tables)")
-    dialect = "postgres" if fabric_kind else str(req.get("dialect") or cfg.sql_dialect).strip().lower()
+    dialect = "postgres" if fabric_kind or service_kind else str(req.get("dialect") or cfg.sql_dialect).strip().lower()
     if dialect not in relinfer_sql.DIALECTS:
         dialect = relinfer_sql.normalize_dialect(dialect)
 
@@ -325,8 +329,8 @@ async def _infer_sql(req: Dict[str, Any], options, llm, *, persist: bool,
                 # nothing analysed yet for these datasources: take the relations the source itself lists
                 tables = await _source_tables(gateways, session, kinds)
                 discovered = bool(tables)
-            if fabric_kind:  # QUERY FABRIC finds a datasource's tables unqualified (they live in schema <ds>)
-                tables = [{**t, "schema": None} for t in tables]
+            if fabric_kind or service_kind:  # QUERY FABRIC and og-fabric find a datasource's tables unqualified
+                tables = [{**t, "schema": None} for t in tables]  # (they live in schema <ds>)
             if not tables:
                 raise BadRequest("no tables with columns in the Catalog or the source for datasources "
                                  + ", ".join(datasources))

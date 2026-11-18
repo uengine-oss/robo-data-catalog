@@ -4,7 +4,10 @@ Two adapters with one surface (``check_available`` · ``list_tables`` · ``table
 ``sample_rows`` · ``relation_kinds`` · ``kind`` · ``dialect``):
 
 - ``DataFabricQueryGateway`` (here): variant 2 — SQL over HTTP to robo-data-fabric's MindsDB line
-  (``POST /api/query``, ``GET /api/datasources/{ds}/tables[/{t}/schema]``).
+  (``POST /api/query``, ``GET /api/datasources/{ds}/tables[/{t}/schema]``); variant age-fabric — the same paths on
+  the fabric service og-fabric (``source.kind == "service"``), which wants ``Authorization: Bearer
+  <DATA_FABRIC_TOKEN>``, answers in one dialect (PostgreSQL over its FDWs, a datasource's tables unqualified in
+  schema ``<ds>``) and says per table whether it is a view (``kind`` in the table listing).
 - ``integrations.fabric_statements.FabricStatementGateway``: variant 1 — fabric statements over Bolt
   (``SHOW TABLES/COLUMNS``, ``QUERY FABRIC``). robo-data-fabric main takes only Cypher at ``/api/query``, so sending
   it SQL failed (G3/D12).
@@ -53,6 +56,9 @@ class DataFabricQueryGateway:
         self._base_url = (base_url or "").rstrip("/")
         self._datasource = datasource or ""
         self._timeout_request = CATALOG_SETTINGS.metadata_enrichment.timeout_request
+        token = CATALOG_SETTINGS.metadata_enrichment.data_fabric_token
+        # og-fabric checks a service token; robo-data-fabric has none — then nothing is sent
+        self._headers: Dict[str, str] = {"Authorization": f"Bearer {token}"} if token else {}
 
     @property
     def datasource(self) -> str:
@@ -62,10 +68,21 @@ class DataFabricQueryGateway:
     def is_configured(self) -> bool:
         return bool(self._base_url and self._datasource)
 
-    kind = "mindsdb"
+    @property
+    def is_service(self) -> bool:
+        """og-fabric (variant age-fabric), from the start-up capabilities."""
+        from shared.config.capabilities import current
+
+        return current().source.kind == "service"
+
+    @property
+    def kind(self) -> str:
+        return "service" if self.is_service else "mindsdb"
 
     @property
     def dialect(self) -> str:
+        if self.is_service:
+            return "postgres"   # og-fabric: always PostgreSQL over the foreign tables
         return CATALOG_SETTINGS.relationship_inference.sql_dialect or "postgres"
 
     async def list_tables(self, session: aiohttp.ClientSession) -> List[str]:
@@ -78,12 +95,18 @@ class DataFabricQueryGateway:
                           limit: int = 5, catalog: str | None = None) -> List[Dict[str, Any]]:
         """``SELECT * FROM "catalog"."schema"."table" LIMIT n`` through the source's own SQL."""
         bounded = max(1, min(int(limit), 1000))
-        quoted = ".".join(f'"{part.replace(chr(34), chr(34) * 2)}"' for part in (catalog, schema, table) if part)
+        # og-fabric: the datasource's tables live unqualified in its own schema (the request names the datasource);
+        # the source's schema and catalog are not names there
+        parts = (table,) if self.is_service else (catalog, schema, table)
+        quoted = ".".join(f'"{part.replace(chr(34), chr(34) * 2)}"' for part in parts if part)
         return await self.fetch_rows(session, f"SELECT * FROM {quoted} LIMIT {bounded}", max_rows=bounded)
 
     async def relation_kinds(self, session: aiohttp.ClientSession) -> Dict[str, str] | None:
         """``schema.table`` (lower case) → ``table`` | ``view`` | ``materialized view``, from the source's own
-        information_schema (MindsDB passes the SELECT through). None when the source does not answer it (G5)."""
+        information_schema (MindsDB passes the SELECT through). None when the source does not answer it (G5).
+        og-fabric refuses catalog reads (42501): there the table listing's ``kind`` says it."""
+        if self.is_service:
+            return await self._service_relation_kinds(session)
         sql = ("SELECT table_schema, table_name, table_type FROM information_schema.tables "
                "WHERE table_schema NOT IN ('pg_catalog', 'information_schema')")
         try:
@@ -102,6 +125,26 @@ class DataFabricQueryGateway:
             kinds.setdefault(str(name).lower(), kind)
         return kinds or None
 
+    async def _service_relation_kinds(self, session: aiohttp.ClientSession) -> Dict[str, str] | None:
+        """``GET /api/datasources/{ds}/tables`` → ``kind`` per table (table · view · materialized · foreign · null)."""
+        try:
+            data = await _fabric_get_json(self, session, f"{DATASOURCE_ENDPOINT}/{self._datasource}/tables",
+                                          "table listing")
+        except DataFabricGatewayError as exc:
+            log_catalog_operation("FABRIC", "KINDS_UNKNOWN", type(exc).__name__, logging.INFO)
+            return None
+        kinds: Dict[str, str] = {}
+        for table in data.get("tables") or []:
+            if not isinstance(table, dict) or not table.get("name") or not table.get("kind"):
+                continue
+            raw = str(table["kind"]).lower()
+            kind = ("materialized view" if raw.startswith("materialized") else
+                    "view" if "view" in raw else "table")   # a foreign table at the source holds rows: a table
+            name = str(table["name"]).lower()
+            kinds[f"{self._datasource.lower()}.{name}"] = kind
+            kinds.setdefault(name, kind)
+        return kinds or None
+
     @staticmethod
     def sample_sql(table_fqn: str, limit: int) -> str:
         """Build a bounded sample query with every identifier quoted."""
@@ -117,6 +160,7 @@ class DataFabricQueryGateway:
         try:
             async with session.get(
                 f"{self._base_url}{STATUS_ENDPOINT}",
+                headers=self._headers,
                 timeout=aiohttp.ClientTimeout(total=self._timeout_request),
             ) as response:
                 if response.status != 200:
@@ -168,6 +212,7 @@ class DataFabricQueryGateway:
                 async with session.post(
                     url,
                     json=payload,
+                    headers=self._headers,
                     timeout=aiohttp.ClientTimeout(total=self._timeout_request),
                 ) as response:
                     if response.status != 200:
@@ -267,6 +312,7 @@ async def _fabric_get_json(
     try:
         async with session.get(
             url,
+            headers=gateway._headers,
             timeout=aiohttp.ClientTimeout(total=gateway._timeout_request),
         ) as response:
             if response.status == 404:
@@ -357,6 +403,7 @@ async def resolve_datasource_objects(
                 "sample_limit": sample_limit,
                 "concurrency": concurrency,
             },
+            headers=gateway._headers,
             timeout=aiohttp.ClientTimeout(total=gateway._timeout_request),
         ) as response:
             if response.status == 404:

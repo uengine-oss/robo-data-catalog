@@ -31,6 +31,14 @@ def _bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
     return value
 
 
+def _secret(name: str) -> str:
+    """``NAME``, or the contents of the file ``NAME_FILE`` names (a docker / k8s secret). Never logged."""
+    path = os.getenv(f"{name}_FILE")
+    if path:
+        return Path(path).read_text(encoding="utf-8").strip()
+    return os.getenv(name, "")
+
+
 def _bounded_float(name: str, default: float, minimum: float, maximum: float) -> float:
     value = float(os.getenv(name, str(default)))
     if not minimum <= value <= maximum:
@@ -87,6 +95,9 @@ class CatalogStorageSettings:
 @dataclass(frozen=True)
 class MetadataEnrichmentSettings:
     data_fabric_url: str = field(default_factory=lambda: os.getenv("DATA_FABRIC_URL", ""))
+    # og-fabric (구성 age-fabric)이 받는 서비스 토큰 — ``Authorization: Bearer``. 비우면 보내지 않는다
+    # (robo-data-fabric 은 인증이 없다). ``DATA_FABRIC_TOKEN_FILE`` 로 파일에서 읽을 수 있다.
+    data_fabric_token: str = field(default_factory=lambda: _secret("DATA_FABRIC_TOKEN"), repr=False)
     # enrich-metadata 의 FK 단계(relinfer). 끄면 설명만 보완한다.
     fk_inference_enabled: bool = field(default_factory=lambda: _strict_bool("FK_INFERENCE_ENABLED", True))
     fk_concurrency: int = field(default_factory=lambda: _bounded_int("FK_CONCURRENCY", 5, 1, 100))
@@ -119,7 +130,7 @@ class RelationshipInferenceSettings:
         return bool(self.fabric_uri)
 
 
-VARIANTS = ("ontological", "neo4j-mindsdb", "auto")
+VARIANTS = ("ontological", "neo4j-mindsdb", "age-fabric", "auto")
 
 
 @dataclass(frozen=True)
@@ -129,6 +140,8 @@ class DeploymentSettings:
     - ``ontological`` (기본, 2026-11-15 사용자 결정): Ontological DB 하나가 그래프와 데이터 패브릭을 맡는다.
       원천은 같은 Bolt 위의 패브릭 문장(``SHOW TABLES/COLUMNS``, ``QUERY FABRIC``, ``SHOW COLUMN STATS``)으로만 읽는다.
     - ``neo4j-mindsdb``: Neo4j(그래프) + MindsDB 시절의 robo-data-fabric(``DATA_FABRIC_URL``, SQL 을 HTTP 로).
+    - ``age-fabric``: Apache AGE(Bolt 게이트웨이, 꼬리표 ``age-bolt``) + 패브릭 서비스 og-fabric(``DATA_FABRIC_URL``,
+      ``DATA_FABRIC_TOKEN``). 원천은 og-fabric 의 HTTP(SQL 방언 PostgreSQL)로만 읽는다. 그래프에는 패브릭 문장이 없다.
     - ``auto``: 기동 때 붙은 엔진을 보고 정한다.
 
     기동 때 실제 능력을 확인해(``shared/config/capabilities.py``) 설정과 다르면 기동을 멈춘다.
