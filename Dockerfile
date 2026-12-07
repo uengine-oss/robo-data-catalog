@@ -43,7 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY requirements.txt requirements.lock ./
 # ⚠ **다 깔았으면 `pip` 자신을 걷어낸다** (2026-10-22 실측).
 #
 # pip 는 `pip/_vendor/` 에 `urllib3`·`msgpack`·`setuptools` 사본을 들고 다니고,
@@ -53,7 +53,7 @@ COPY requirements.txt .
 #
 # 이 컨테이너는 uvicorn 만 띄운다 — **런타임에 pip 를 쓸 일이 없다.**
 # 없는 것을 안 싣는 것이 가장 확실하다(10-20 의 streamlit 과 같은 수).
-RUN pip install --no-cache-dir -r requirements.txt \
+RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock \
     && pip uninstall -y pip wheel \
     && rm -rf /root/.cache
 
