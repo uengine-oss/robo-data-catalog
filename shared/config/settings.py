@@ -120,7 +120,7 @@ class CatalogSettings:
 
     version: str = "2.0.0"
     api_prefix: str = "/robo"
-    host: str = field(default_factory=lambda: os.getenv("HOST", "0.0.0.0"))
+    host: str = field(default_factory=lambda: os.getenv("HOST", "0.0.0.0"))  # nosec B104 # 컨테이너 안에서만 듣는다 · 밖은 게이트웨이만 연다
     port: int = field(default_factory=lambda: _bounded_int("PORT", 15503, 1, 65535))
     cors_origins: tuple[str, ...] = field(default_factory=_load_catalog_cors_origins)
     allow_neo4j_header_override: bool = field(

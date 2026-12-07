@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import csv
-import subprocess
+import subprocess  # nosec B404 # 개발용 장부 스크립트 · shell 미사용
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -16,7 +16,7 @@ FIELDS = (
 
 
 def current_files() -> set[str]:
-    output = subprocess.run(
+    output = subprocess.run(  # nosec B603 B607 # 개발용 장부 스크립트(이미지에 안 실림) · 인자 목록 실행 · 고정 git 명령
         ["git", "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"],
         cwd=REPO, check=True, capture_output=True, text=True, encoding="utf-8",
     ).stdout.splitlines()
@@ -25,7 +25,7 @@ def current_files() -> set[str]:
 
 def baseline_files() -> set[str]:
     """현재 HEAD의 파일도 포함해 이동·삭제된 파일의 판정이 장부에서 사라지지 않게 한다."""
-    output = subprocess.run(
+    output = subprocess.run(  # nosec B603 B607 # 개발용 장부 스크립트(이미지에 안 실림) · 인자 목록 실행 · 고정 git 명령
         ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", BASELINE_COMMIT],
         cwd=REPO, check=True, capture_output=True, text=True, encoding="utf-8",
     ).stdout.splitlines()

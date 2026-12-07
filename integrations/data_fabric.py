@@ -55,7 +55,7 @@ class DataFabricQueryGateway:
         bounded_limit = max(1, min(int(limit), 1000))
         identifiers = table_fqn.rsplit(".", 1)
         quoted = ".".join(f'"{part.replace(chr(34), chr(34) * 2)}"' for part in identifiers)
-        return f"SELECT * FROM {quoted} LIMIT {bounded_limit}"
+        return f"SELECT * FROM {quoted} LIMIT {bounded_limit}"  # nosec B608 # 식별자는 " 이스케이프해 감쌈 · LIMIT 은 1~1000 정수
 
     async def check_available(self, session: aiohttp.ClientSession) -> bool:
         """Return whether Data Fabric and its MindsDB connection are available."""

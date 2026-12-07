@@ -106,9 +106,14 @@ class ForeignKeyInference:
         session: aiohttp.ClientSession,
         schema: str,
     ) -> Optional[List[Dict[str, Any]]]:
+        # 스키마 이름은 DB 에서 읽은 값이라도 문자열 리터럴로 이스케이프해 넣는다(' → '').
+        # 수치 둘은 설정에서 온 값을 다시 float/int 로 굳힌다. Data Fabric 질의 API 가 바인딩을 받지 않는다.
+        schema_literal = "'" + str(schema).replace("'", "''") + "'"
+        overlap = float(self._overlap_threshold)
+        min_distinct = int(self._min_src_distinct)
         sql = (
-            f"SELECT * FROM {FK_FUNCTION_NAME}("
-            f"'{schema}', {self._overlap_threshold}, {self._min_src_distinct})"
+            f"SELECT * FROM {FK_FUNCTION_NAME}("  # nosec B608 # 함수 이름은 상수 · 문자열은 이스케이프 · 수치는 형 변환
+            f"{schema_literal}, {overlap}, {min_distinct})"
         )
         try:
             rows = await self._db.fetch_rows(session, sql)

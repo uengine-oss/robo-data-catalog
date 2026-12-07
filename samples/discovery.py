@@ -291,7 +291,7 @@ def _sample_sql(table: DiscoveredTableIdentity, limit: int) -> str:
         f'"{identifier.replace(chr(34), chr(34) * 2)}"'
         for identifier in identifiers
     )
-    return f"SELECT * FROM {quoted} LIMIT {limit}"
+    return f"SELECT * FROM {quoted} LIMIT {limit}"  # nosec B608 # 식별자는 " 이스케이프해 감쌈 · LIMIT 은 정수
 
 
 class TableDiscoveryService:
