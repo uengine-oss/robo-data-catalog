@@ -34,7 +34,7 @@ neo4j==5.28.1
 # 유틸리티
 numpy>=2.0.0
 pyyaml==6.0.1
-python-dotenv==1.0.1
+python-dotenv==1.2.4
 rapidfuzz>=3.0.0
 
 # SQL 파싱 (리니지 분석)
